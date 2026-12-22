@@ -2,6 +2,7 @@ use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use crate::board::Position;
 use crate::eval::EvalMode;
@@ -346,6 +347,7 @@ impl<W: Write + Send + 'static> UciEngine<W> {
         };
 
         self.stop_flag.store(false, Ordering::SeqCst);
+        let stop_flag = Arc::clone(&self.stop_flag);
         let pos = self.pos.clone();
         let notation = self.notation;
         let out = Arc::clone(&self.out);
@@ -354,6 +356,12 @@ impl<W: Write + Send + 'static> UciEngine<W> {
             let result = searcher.search_with_callback(&pos, &limits, |info| {
                 emit_info(&out, &pos, info, notation);
             });
+            // In UCI infinite mode, never emit bestmove before receiving `stop`.
+            if limits.infinite {
+                while !stop_flag.load(Ordering::SeqCst) {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
             emit_bestmove(&out, &pos, result.best_move, notation);
             searcher
         });
@@ -414,7 +422,7 @@ fn format_pv_uci(pv: &[Move]) -> String {
 }
 
 fn format_pv_san(pos: &Position, pv: &[Move]) -> String {
-    let mut scratch = pos.clone();
+    let mut scratch = pos.clone_board_only();
     let mut parts = Vec::with_capacity(pv.len());
     for &mv in pv {
         match format_san(&scratch, mv) {

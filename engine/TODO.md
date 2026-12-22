@@ -15,18 +15,18 @@
 - [x] `[High]` Guard `negamax` RFP & NMP against Vanguard stalemate-as-loss (`src/search.rs`): verify `movegen::has_legal_moves(pos)` before returning cutoffs when `static_eval` triggers; add `>= 2` non-pawn stalemate test & re-benchmark
 
 ### Medium (Hardening, Protocol, WASM Safety)
-- [ ] Fix `u8` overflow panic in `Position::from_fen` on `>= 32` skip digits followed by a piece (`src/fen.rs`)
-- [ ] Guard against 256-entry `MoveList` overflow on constructed FENs with excessive pieces/queens (`src/fen.rs`, `src/movegen.rs`)
-- [ ] Fix `u64` multiplication/addition overflow in `TimeManager::new` on large UCI `winc`/`binc` (`src/time.rs`)
-- [ ] Fix UCI `go infinite` emitting `bestmove` before `stop` on trivial endgames (`src/uci.rs`) + add protocol test (`tests/phase4_uci.rs`)
-- [ ] Gate `pub mod bench` (and `pub mod uci`) behind `#[cfg(not(target_arch = "wasm32"))]` (`src/lib.rs`)
+- [x] Fix `u8` overflow panic in `Position::from_fen` on `>= 32` skip digits followed by a piece (`src/fen.rs`)
+- [x] Guard against 256-entry `MoveList` overflow on constructed FENs with excessive pieces/queens (`src/fen.rs`, `src/movegen.rs`)
+- [x] Fix `u64` multiplication/addition overflow in `TimeManager::new` on large UCI `winc`/`binc` (`src/time.rs`)
+- [x] Fix UCI `go infinite` emitting `bestmove` before `stop` on trivial endgames (`src/uci.rs`) + add protocol test (`tests/phase4_uci.rs`)
+- [x] Gate `pub mod bench` (and `pub mod uci`) behind `#[cfg(not(target_arch = "wasm32"))]` (`src/lib.rs`)
 
 ### Low / Polish & Tests
 - [x] Box `Searcher::history` and `Searcher::pv_table` to cut ~67 KB stack footprint (`src/search.rs`)
-- [ ] Reject leading `'+'` in FEN halfmove/fullmove fields (`src/fen.rs`)
-- [ ] Tighten public invariants: add `Square::ALL` & make `Square::from_index_unchecked` `pub(crate)`, store `NnueNet::feat_weights` as a fixed-size boxed array, document panics (`src/types.rs`, `src/moves.rs`, `src/nnue.rs`)
-- [ ] Minor cleanups: `update_pv` slice bound (`src/search.rs`), `evaluate_hce` clamp & `QUEEN_MG_PST` symmetry (`src/eval.rs`), `format_pv_san` `clone_board_only` (`src/uci.rs`), `divide` `sort_by_cached_key` (`src/perft.rs`), `examples/selfplay.rs` `pos.side_to_move()` indexing, `examples/train_nnue.rs` `is_multiple_of` consistency
-- [ ] Add hardening & regression tests covering the items above (`tests/phase4_uci.rs`, `tests/phase5_hardening.rs`, `tests/phase6_search_nnue.rs`)
+- [x] Reject leading `'+'` in FEN halfmove/fullmove fields (`src/fen.rs`)
+- [x] Tighten public invariants: add `Square::ALL` & make `Square::from_index_unchecked` `pub(crate)`, store `NnueNet::feat_weights` as a fixed-size boxed array, document panics (`src/types.rs`, `src/moves.rs`, `src/nnue.rs`)
+- [x] Minor cleanups: `update_pv` slice bound (`src/search.rs`), `evaluate_hce` clamp & `QUEEN_MG_PST` symmetry (`src/eval.rs`), `format_pv_san` `clone_board_only` (`src/uci.rs`), `divide` `sort_by_cached_key` (`src/perft.rs`), `examples/selfplay.rs` `pos.side_to_move()` indexing, `examples/train_nnue.rs` `is_multiple_of` consistency
+- [x] Add hardening & regression tests covering the items above (`tests/phase4_uci.rs`, `tests/phase5_hardening.rs`, `tests/phase6_search_nnue.rs`)
 
 ## Future Backlog
 

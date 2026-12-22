@@ -178,8 +178,7 @@ pub fn inspect_position(
     let (pos, history_uci, history_san) = replay_position(start_fen, uci_moves)?;
 
     let mut board = Vec::with_capacity(64);
-    for idx in 0..64u8 {
-        let sq = Square::from_index_unchecked(idx);
+    for sq in Square::ALL {
         board.push(pos.piece_at(sq).map(|(c, p)| PieceDto {
             color: color_str(c),
             piece: piece_str(p),

@@ -148,3 +148,44 @@ fn uci_position_validation_terminal_and_resilience() {
     assert_eq!(lines.last().map(String::as_str), Some("readyok"));
     assert_eq!(MoveNotation::default(), MoveNotation::Uci);
 }
+
+#[test]
+fn uci_go_infinite_waits_for_stop_on_trivial_endgame() {
+    let buf = SharedBuf(Arc::new(Mutex::new(Vec::new())));
+    let data = Arc::clone(&buf.0);
+    let mut engine = UciEngine::new(buf);
+
+    engine.handle_line("uci");
+    engine.handle_line("position fen 4B2k/8/6K1/8/8/8/8/8 w - - 0 1");
+    engine.handle_line("go infinite");
+    thread::sleep(Duration::from_millis(30));
+    engine.handle_line("isready");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_readyok = false;
+    while Instant::now() < deadline {
+        let raw = String::from_utf8(data.lock().unwrap().clone()).unwrap();
+        if raw.lines().any(|l| l == "readyok") {
+            saw_readyok = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(saw_readyok, "expected readyok during go infinite");
+
+    let before_stop = String::from_utf8(data.lock().unwrap().clone()).unwrap();
+    assert!(
+        !before_stop.lines().any(|l| l.starts_with("bestmove ")),
+        "go infinite emitted bestmove before stop:\n{before_stop}"
+    );
+
+    engine.handle_line("stop");
+    wait_for_bestmoves(&data, 1);
+    engine.shutdown();
+
+    let after_stop = String::from_utf8(data.lock().unwrap().clone()).unwrap();
+    assert!(
+        after_stop.lines().any(|l| l == "bestmove e8f7"),
+        "expected bestmove e8f7 after stop:\n{after_stop}"
+    );
+}

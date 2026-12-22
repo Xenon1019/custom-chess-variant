@@ -36,6 +36,6 @@ pub fn divide(pos: &mut Position, depth: u32) -> Vec<(Move, u64)> {
         pos.unmake_move(mv, undo);
         out.push((mv, count));
     }
-    out.sort_by_key(|a| a.0.to_uci());
+    out.sort_by_cached_key(|a| a.0.to_uci());
     out
 }

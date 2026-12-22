@@ -28,12 +28,16 @@ impl Move {
         Move((from.raw() as u16) | ((to.raw() as u16) << 6) | FLAG_CAPTURE)
     }
 
+    /// # Panics
+    /// Panics if `promo` is `Piece::Pawn` or `Piece::King`.
     #[inline]
     pub const fn new_promotion(from: Square, to: Square, promo: Piece) -> Move {
         let code = encode_promo(promo);
         Move((from.raw() as u16) | ((to.raw() as u16) << 6) | FLAG_PROMO | (code << PROMO_SHIFT))
     }
 
+    /// # Panics
+    /// Panics if `promo` is `Piece::Pawn` or `Piece::King`.
     #[inline]
     pub const fn new_capture_promotion(from: Square, to: Square, promo: Piece) -> Move {
         let code = encode_promo(promo);

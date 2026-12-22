@@ -13,6 +13,8 @@ Single source of truth for performance baselines.
 | **Phase 6: Adv Search + NNUE (default)** | 2026-12-21 | `132,526` nodes (**−45.7%**) · `25.68 ms` (**1.96× faster**) · **5.16M NPS** | `1,211,387` nodes · `42.44 ms` · **28.54M NPS** | `600,000` evals · `46.21 ms` · **12.99M evals/s** (`77.0 ns/eval`, `checksum=132800000`) |
 | **P0 Fixes + HCE (`--hce`)** | 2026-12-22 | `135,190` nodes · `31.83 ms` · **4.25M NPS** | `1,211,387` nodes · `40.53 ms` · **29.89M NPS** | `600,000` evals · `66.39 ms` · **9.04M evals/s** (`110.7 ns/eval`, `checksum=107950000`) |
 | **P0 Fixes + NNUE (default)** | 2026-12-22 | `130,116` nodes · `24.64 ms` · **5.28M NPS** | `1,211,387` nodes · `40.71 ms` · **29.76M NPS** | `600,000` evals · `42.83 ms` · **14.01M evals/s** (`71.4 ns/eval`, `checksum=132800000`) |
+| **Option A Hardening + HCE (`--hce`)** | 2026-12-22 | `135,348` nodes · `34.27 ms` · **3.95M NPS** | `1,211,387` nodes · `45.47 ms` · **26.64M NPS** | `600,000` evals · `74.32 ms` · **8.07M evals/s** (`123.9 ns/eval`, `checksum=107950000`) |
+| **Option A Hardening + NNUE (default)** | 2026-12-22 | `130,116` nodes · `25.49 ms` · **5.10M NPS** | `1,211,387` nodes · `43.28 ms` · **27.99M NPS** | `600,000` evals · `53.77 ms` · **11.16M evals/s** (`89.6 ns/eval`, `checksum=132800000`) |
 
 > Note: NNUE eval throughput above is measured *from scratch* (`Accumulator::refresh`); during search it runs incrementally on `acc_stack`, boosting search NPS by **+22.9%** over HCE + Adv Search.
 

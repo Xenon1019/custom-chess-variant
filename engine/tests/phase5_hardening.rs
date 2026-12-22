@@ -51,6 +51,10 @@ fn malformed_fen_and_san_never_panic() {
         "rnbq1bnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w - - 0 1",
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKKBNR w - - 0 1",
         "7k/6pp/5K2/8/8/8/8/R7 b - - 0 1",
+        "88888888888888888888888888888888P/8/8/8/8/8/8/K6k w - - 0 1",
+        "QQQQQQQQ/QQQQQQQQ/QQQQ4/8/8/8/8/K6k w - - 0 1",
+        "7k/8/8/8/8/8/8/7K w - - +0 1",
+        "7k/8/8/8/8/8/8/7K w - - 0 +1",
         "♞♞♞ w - - 0 1",
     ];
     for fen in bad_fens {
@@ -206,4 +210,52 @@ fn selfplay_invariants_across_diverse_positions() {
             );
         }
     }
+}
+
+#[test]
+fn adversarial_15_queens_and_max_increment_never_panic() {
+    assert_eq!(
+        Position::from_fen("QQQQQQQQ/QQQQQQQQ/QQQQ4/8/8/8/8/K6k w - - 0 1"),
+        Err(vanguard::FenError::TooManyPieces {
+            color: vanguard::Color::White,
+            count: 21,
+        })
+    );
+
+    let mut overflow_list = vanguard::MoveList::new();
+    let sample_mv = vanguard::Move::new_quiet(vanguard::Square::ALL[0], vanguard::Square::ALL[1]);
+    for _ in 0..(vanguard::movegen::MAX_MOVES + 16) {
+        overflow_list.push(sample_mv);
+    }
+    assert_eq!(overflow_list.len(), vanguard::movegen::MAX_MOVES);
+
+    let pos = Position::from_fen("Q1Q1Q1Q1/8/Q1Q1Q1Q1/8/Q1Q1Q1Q1/8/1Q1Q1Qpp/K6k w - - 0 1").unwrap();
+    let legal = pos.legal_moves();
+    assert!(legal.len() <= vanguard::movegen::MAX_MOVES);
+
+    let mut searcher = Searcher::new(8);
+    let res = searcher.search(
+        &pos,
+        &SearchLimits {
+            max_depth: Some(1),
+            ..Default::default()
+        },
+    );
+    if let Some(mv) = res.best_move {
+        assert!(legal.contains(mv));
+    }
+
+    let start = Position::startpos();
+    let start_legal = start.legal_moves();
+    let res_inc = searcher.search(
+        &start,
+        &SearchLimits {
+            wtime_ms: Some(1000),
+            winc_ms: Some(u64::MAX),
+            max_depth: Some(2),
+            ..Default::default()
+        },
+    );
+    let mv = res_inc.best_move.expect("startpos must yield best_move");
+    assert!(start_legal.contains(mv));
 }

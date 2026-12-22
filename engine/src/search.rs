@@ -930,7 +930,7 @@ impl Searcher {
     #[inline]
     fn update_pv(&mut self, ply: usize, mv: Move) {
         self.pv_table[ply][0] = mv;
-        let child_len = self.pv_len[ply + 1].min(MAX_PLY - ply - 2);
+        let child_len = self.pv_len[ply + 1].min(MAX_PLY.saturating_sub(ply + 1));
         for i in 0..child_len {
             self.pv_table[ply][i + 1] = self.pv_table[ply + 1][i];
         }

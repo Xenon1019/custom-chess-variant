@@ -33,9 +33,10 @@ impl MoveList {
 
     #[inline]
     pub fn push(&mut self, mv: Move) {
-        debug_assert!(self.len < MAX_MOVES, "MoveList overflow");
-        self.moves[self.len] = mv;
-        self.len += 1;
+        if self.len < MAX_MOVES {
+            self.moves[self.len] = mv;
+            self.len += 1;
+        }
     }
 
     #[inline]

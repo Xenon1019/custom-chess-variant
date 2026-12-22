@@ -202,6 +202,18 @@ impl Rank {
 pub struct Square(u8);
 
 impl Square {
+    pub const ALL: [Square; 64] = Self::build_all();
+
+    const fn build_all() -> [Square; 64] {
+        let mut all = [Square(0); 64];
+        let mut i = 0u8;
+        while i < 64 {
+            all[i as usize] = Square(i);
+            i += 1;
+        }
+        all
+    }
+
     #[inline]
     pub const fn from_index(idx: u8) -> Option<Square> {
         if idx < 64 {
@@ -213,7 +225,7 @@ impl Square {
 
     /// Creates a square from an index known to be in `0..64`.
     #[inline]
-    pub const fn from_index_unchecked(idx: u8) -> Square {
+    pub(crate) const fn from_index_unchecked(idx: u8) -> Square {
         debug_assert!(idx < 64);
         Square(idx)
     }

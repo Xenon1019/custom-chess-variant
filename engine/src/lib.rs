@@ -1,4 +1,5 @@
 pub mod attacks;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod bench;
 pub mod board;
 pub mod eval;
@@ -12,6 +13,7 @@ pub mod search;
 pub mod time;
 pub mod tt;
 pub mod types;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod uci;
 pub mod variant;
 pub mod zobrist;
@@ -29,4 +31,5 @@ pub use search::{
 pub use time::{ClockFn, SearchLimits};
 pub use tt::TranspositionTable;
 pub use types::{Bitboard, Color, DrawReason, File, GameStatus, Piece, Rank, Square};
+#[cfg(not(target_arch = "wasm32"))]
 pub use uci::{MoveNotation, UciEngine};

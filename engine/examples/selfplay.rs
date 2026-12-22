@@ -2,7 +2,7 @@ use std::env;
 use std::process;
 
 use vanguard::variant::STARTPOS_FEN;
-use vanguard::{format_san, parse_san, GameStatus, Position, SearchLimits, Searcher};
+use vanguard::{format_san, parse_san, Color, GameStatus, Position, SearchLimits, Searcher};
 
 const DIVERSE_FENS: [&str; 4] = [
     STARTPOS_FEN,
@@ -108,10 +108,9 @@ fn main() {
             if pos.game_status() != GameStatus::Ongoing {
                 break;
             }
-            let searcher = if ply % 2 == 0 {
-                &mut white
-            } else {
-                &mut black
+            let searcher = match pos.side_to_move() {
+                Color::White => &mut white,
+                Color::Black => &mut black,
             };
             let res = searcher.search(&pos, &limits);
             total_nodes += res.nodes;

@@ -93,7 +93,10 @@ impl TimeManager {
                 let overhead = 25u64;
                 let usable = remaining.saturating_sub(overhead);
                 let moves_left = limits.movestogo.unwrap_or(30).max(1) as u64;
-                let base = usable / moves_left + (inc * 3) / 4;
+                let inc_bonus = (inc / 4)
+                    .saturating_mul(3)
+                    .saturating_add(((inc % 4) * 3) / 4);
+                let base = (usable / moves_left).saturating_add(inc_bonus);
                 let max_hard = (usable / 2).max(1);
                 let hard_ms = base.saturating_mul(3).min(max_hard).max(1);
                 let soft_ms = base.min(hard_ms).max(1);

@@ -415,7 +415,7 @@ fn main() {
             val_loss += (diff * diff) as f64;
         }
 
-        if epoch == 1 || epoch % 4 == 0 || epoch == epochs {
+        if epoch == 1 || epoch.is_multiple_of(4) || epoch == epochs {
             println!(
                 "Epoch {epoch:2}/{epochs} | lr={lr:.5} | train_mse={:.6} | val_mse={:.6}",
                 train_loss / train.len() as f64,

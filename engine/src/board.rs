@@ -170,6 +170,11 @@ impl Position {
         }
     }
 
+    /// Applies a pseudo-legal move to the position and returns undo state.
+    ///
+    /// # Panics
+    /// Panics if `mv.from()` is empty, or (in debug builds) if piece ownership,
+    /// capture flags, or board invariants are violated.
     pub fn make_move(&mut self, mv: Move) -> UndoInfo {
         let us = self.side_to_move;
         let them = us.opposite();
@@ -218,6 +223,11 @@ impl Position {
         }
     }
 
+    /// Reverts a move previously applied with [`Position::make_move`].
+    ///
+    /// # Panics
+    /// Panics if `mv.to()` is empty, or (in debug builds) if `undo` does not match
+    /// the preceding `make_move` call or board invariants are violated.
     pub fn unmake_move(&mut self, mv: Move, undo: UndoInfo) {
         let them = self.side_to_move;
         let us = them.opposite();

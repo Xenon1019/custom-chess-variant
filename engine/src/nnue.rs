@@ -39,9 +39,16 @@ pub const fn feature_index(
     rel_color * 384 + piece.index() * 64 + rel_sq
 }
 
+fn boxed_feat_weights() -> Box<[[i16; HIDDEN_SIZE]; INPUT_SIZE]> {
+    vec![[0i16; HIDDEN_SIZE]; INPUT_SIZE]
+        .into_boxed_slice()
+        .try_into()
+        .expect("feat_weights len matches INPUT_SIZE")
+}
+
 #[derive(Clone, Debug)]
 pub struct NnueNet {
-    pub feat_weights: Vec<[i16; HIDDEN_SIZE]>,
+    pub feat_weights: Box<[[i16; HIDDEN_SIZE]; INPUT_SIZE]>,
     pub feat_bias: [i16; HIDDEN_SIZE],
     pub out_weights: [i16; OUTPUT_INPUT_SIZE],
     pub out_bias: i16,
@@ -50,7 +57,7 @@ pub struct NnueNet {
 impl NnueNet {
     pub fn zeroed() -> Self {
         Self {
-            feat_weights: vec![[0i16; HIDDEN_SIZE]; INPUT_SIZE],
+            feat_weights: boxed_feat_weights(),
             feat_bias: [0i16; HIDDEN_SIZE],
             out_weights: [0i16; OUTPUT_INPUT_SIZE],
             out_bias: 0,
@@ -82,8 +89,8 @@ impl NnueNet {
         }
 
         let mut offset = HEADER_LEN;
-        let mut feat_weights = vec![[0i16; HIDDEN_SIZE]; INPUT_SIZE];
-        for row in &mut feat_weights {
+        let mut feat_weights = boxed_feat_weights();
+        for row in feat_weights.iter_mut() {
             for w in row.iter_mut() {
                 *w = read_i16(bytes, offset);
                 offset += 2;
@@ -118,7 +125,7 @@ impl NnueNet {
         out.extend_from_slice(&QA.to_le_bytes());
         out.extend_from_slice(&QB.to_le_bytes());
         out.extend_from_slice(&SCALE.to_le_bytes());
-        for row in &self.feat_weights {
+        for row in self.feat_weights.iter() {
             for &w in row {
                 out.extend_from_slice(&w.to_le_bytes());
             }

@@ -1,6 +1,7 @@
 use crate::attacks;
 use crate::board::Position;
 use crate::nnue;
+use crate::search::MATE_THRESHOLD;
 use crate::types::{Bitboard, Color, File, Piece, Square};
 use crate::variant;
 
@@ -143,9 +144,9 @@ const QUEEN_MG_PST: [i32; 64] = [
     -10,   0,   0,   0,   0,   0,   0, -10,
     -10,   0,   5,   5,   5,   5,   0, -10,
      -5,   0,   5,   8,   8,   5,   0,  -5,
-      0,   0,   5,   8,   8,   5,   0,  -5,
-    -10,   5,   5,   5,   5,   5,   0, -10,
-    -10,   0,   5,   0,   0,   0,   0, -10,
+     -5,   0,   5,   8,   8,   5,   0,  -5,
+    -10,   0,   5,   5,   5,   5,   0, -10,
+    -10,   0,   0,   0,   0,   0,   0, -10,
     -20, -10, -10,  -5,  -5, -10, -10, -20,
 ];
 
@@ -504,5 +505,5 @@ pub fn evaluate_hce(pos: &Position) -> i32 {
         Color::Black => -white_score,
     };
 
-    side_score + TEMPO_BONUS
+    (side_score + TEMPO_BONUS).clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1)
 }

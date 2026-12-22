@@ -13,6 +13,7 @@ pub enum FenError {
     InvalidPieceChar(char),
     PawnOnBackRank(Square),
     InvalidKingCount { color: Color, count: u32 },
+    TooManyPieces { color: Color, count: u32 },
     InvalidSideToMove(String),
     InvalidCastlingField(String),
     InvalidEnPassantField(String),
@@ -33,6 +34,9 @@ impl fmt::Display for FenError {
             FenError::PawnOnBackRank(sq) => write!(f, "pawn cannot occupy back rank square {sq}"),
             FenError::InvalidKingCount { color, count } => {
                 write!(f, "{color:?} must have exactly 1 king, got {count}")
+            }
+            FenError::TooManyPieces { color, count } => {
+                write!(f, "{color:?} has too many pieces ({count} > 16)")
             }
             FenError::InvalidSideToMove(s) => write!(f, "invalid side to move '{s}'"),
             FenError::InvalidCastlingField(s) => write!(f, "invalid castling field '{s}'"),
@@ -70,11 +74,17 @@ impl Position {
                         return Err(FenError::InvalidPieceChar(ch));
                     }
                     file_idx = file_idx.saturating_add(skip as u8);
+                    if file_idx > 8 {
+                        return Err(FenError::WrongFileCount {
+                            rank: 8 - r_idx as u8,
+                            count: file_idx,
+                        });
+                    }
                 } else if let Some((color, piece)) = Piece::from_fen_char(ch) {
                     if file_idx >= 8 {
                         return Err(FenError::WrongFileCount {
                             rank: 8 - r_idx as u8,
-                            count: file_idx + 1,
+                            count: file_idx.saturating_add(1),
                         });
                     }
                     let file = File::from_index(file_idx).expect("file index 0..8");
@@ -104,6 +114,13 @@ impl Position {
                     count: kcount,
                 });
             }
+            let total = pos.color_occupancy(color).count();
+            if total > 16 {
+                return Err(FenError::TooManyPieces {
+                    color,
+                    count: total,
+                });
+            }
         }
 
         pos.side_to_move = match fields[1] {
@@ -115,10 +132,16 @@ impl Position {
         validate_castling_syntax(fields[2])?;
         validate_ep_syntax(fields[3])?;
 
+        if !is_ascii_digits(fields[4]) {
+            return Err(FenError::InvalidHalfmoveClock(fields[4].to_string()));
+        }
         pos.halfmove_clock = fields[4]
             .parse::<u16>()
             .map_err(|_| FenError::InvalidHalfmoveClock(fields[4].to_string()))?;
 
+        if !is_ascii_digits(fields[5]) {
+            return Err(FenError::InvalidFullmoveNumber(fields[5].to_string()));
+        }
         pos.fullmove_number = fields[5]
             .parse::<u32>()
             .map_err(|_| FenError::InvalidFullmoveNumber(fields[5].to_string()))?;
@@ -168,6 +191,10 @@ impl Position {
             self.halfmove_clock, self.fullmove_number
         )
     }
+}
+
+fn is_ascii_digits(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn validate_castling_syntax(field: &str) -> Result<(), FenError> {
