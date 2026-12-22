@@ -228,7 +228,7 @@ impl Position {
         }
 
         if us == Color::Black {
-            self.fullmove_number -= 1;
+            self.fullmove_number = self.fullmove_number.saturating_sub(1);
         }
         self.halfmove_clock = undo.prev_halfmove_clock;
 

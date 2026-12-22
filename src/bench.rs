@@ -165,7 +165,7 @@ pub fn run_search_bench(depth: u32, hash_mb: usize) -> SearchBenchSummary {
         searcher.clear();
         let start = Instant::now();
         let res = searcher.search(&pos, &limits);
-        let time_us = start.elapsed().as_micros() as u64;
+        let time_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
 
         total_nodes += res.nodes;
         total_time_us += time_us;
