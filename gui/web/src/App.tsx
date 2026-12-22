@@ -1,56 +1,76 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import {
   createWasmEngineAdapter,
+  type ColorCode,
   type EngineAdapter,
-  type GameStatusDto,
   type PositionSnapshot,
-  type SearchInfo,
 } from './engine';
+import { AnalysisPanel } from './components/AnalysisPanel';
 import { Board } from './components/Board/Board';
-import { BOARD_THEME_LIST, type BoardThemeId } from './theme/boardThemes';
+import { EvalBar } from './components/EvalBar';
+import { FenMoveIO } from './components/FenMoveIO';
+import { GameSettingsPanel } from './components/GameSettingsPanel';
+import { GameStatusBanner } from './components/GameStatusBanner';
+import { MoveList } from './components/MoveList';
+import { NewGameModal } from './components/NewGameModal';
+import { PlayerBar } from './components/PlayerBar';
+import { RulesModal } from './components/RulesModal';
+import { useChessClock } from './hooks/useChessClock';
+import { useEngineController } from './hooks/useEngineController';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import {
+  createInitialGameState,
+  gameReducer,
+  parseUciSquares,
+  resolveSideChoice,
+} from './state/gameReducer';
+import type {
+  EffectiveOutcome,
+  EngineConfig,
+  GameMode,
+  SideChoice,
+  TimeControlConfig,
+} from './state/gameTypes';
 
-function statusBadge(status: GameStatusDto): { label: string; color: string; textColor: string } {
-  switch (status.kind) {
-    case 'ongoing':
-      return { label: 'Ongoing', color: 'var(--accent)', textColor: '#ffffff' };
-    case 'checkmate':
-      return {
-        label: `Checkmate — ${status.winner === 'w' ? 'White' : 'Black'} wins`,
-        color: 'var(--status-mate)',
-        textColor: '#ffffff',
-      };
-    case 'stalemate_loss':
-      return {
-        label: `Stalemate (Loss) — ${status.winner === 'w' ? 'White' : 'Black'} wins`,
-        color: 'var(--status-stalemate)',
-        textColor: '#161512',
-      };
-    case 'draw':
-      return {
-        label: `Draw (${status.reason.replace('_', ' ')})`,
-        color: 'var(--status-draw)',
-        textColor: '#ffffff',
-      };
-  }
+export interface AppProps {
+  adapter?: EngineAdapter;
 }
 
-export function App() {
-  const adapterRef = useRef<EngineAdapter | null>(null);
-  const searchGenRef = useRef(0);
-  const [ready, setReady] = useState(false);
-  const [initError, setInitError] = useState<string | null>(null);
-  const [startFen, setStartFen] = useState('');
-  const [uciMoves, setUciMoves] = useState<string[]>([]);
-  const [snapshot, setSnapshot] = useState<PositionSnapshot | null>(null);
-  const [flipped, setFlipped] = useState(false);
-  const [themeId, setThemeId] = useState<BoardThemeId>('slate');
-  const [searching, setSearching] = useState(false);
-  const [searchInfo, setSearchInfo] = useState<SearchInfo | null>(null);
-  const [searchError, setSearchError] = useState<string | null>(null);
+type MobileTab = 'moves' | 'controls' | 'fen';
 
+function parseStartFenMeta(fen: string): { fullmove: number; side: ColorCode } {
+  const parts = fen.trim().split(/\s+/);
+  const side: ColorCode = parts[1] === 'b' ? 'b' : 'w';
+  const parsed = Number.parseInt(parts[5] ?? '1', 10);
+  const fullmove = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+  return { fullmove, side };
+}
+
+const MODE_TABS: Array<{ id: GameMode; label: string; shortLabel: string }> = [
+  { id: 'play_ai', label: 'Play vs Vanguard', shortLabel: 'vs AI' },
+  { id: 'pass_and_play', label: 'Pass & Play', shortLabel: 'Local' },
+  { id: 'analysis', label: 'Analysis', shortLabel: 'Analyze' },
+];
+
+export function App({ adapter: injectedAdapter }: AppProps = {}) {
+  const adapterRef = useRef<EngineAdapter | null>(null);
+  const [adapterReady, setAdapterReady] = useState(false);
+  const [initError, setInitError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [newGameOpen, setNewGameOpen] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileTab>('moves');
+
+  const [state, dispatch] = useReducer(gameReducer, undefined, () =>
+    createInitialGameState(''),
+  );
+
+  // Initialize EngineAdapter once (use injected adapter when provided for tests).
   useEffect(() => {
-    const adapter = createWasmEngineAdapter();
+    const adapter = injectedAdapter ?? createWasmEngineAdapter();
     adapterRef.current = adapter;
+    setAdapterReady(false);
+    setInitError(null);
     let active = true;
 
     adapter
@@ -59,10 +79,9 @@ export function App() {
         if (!active) {
           return;
         }
-        const fen = adapter.startposFen();
-        setStartFen(fen);
-        setSnapshot(adapter.inspectPosition(fen, []));
-        setReady(true);
+        const startFen = adapter.startposFen();
+        dispatch({ type: 'INIT_STARTPOS', startFen });
+        setAdapterReady(true);
       })
       .catch((err: unknown) => {
         if (!active) {
@@ -73,175 +92,376 @@ export function App() {
 
     return () => {
       active = false;
-      adapter.dispose();
+      if (!injectedAdapter) {
+        adapter.dispose();
+      } else {
+        adapter.cancelSearch();
+      }
     };
+  }, [injectedAdapter]);
+
+  // Compute full-timeline snapshot (for move history SAN & live termination detection).
+  const liveSnapshot = useMemo<PositionSnapshot | null>(() => {
+    const adapter = adapterRef.current;
+    if (!adapterReady || !adapter || !state.startFen) {
+      return null;
+    }
+    try {
+      return adapter.inspectPosition(state.startFen, state.moves);
+    } catch {
+      return null;
+    }
+  }, [adapterReady, state.startFen, state.moves]);
+
+  // Compute viewed-ply snapshot (reuses liveSnapshot when at the latest ply).
+  const viewSnapshot = useMemo<PositionSnapshot | null>(() => {
+    if (!liveSnapshot) {
+      return null;
+    }
+    if (state.viewPly === state.moves.length) {
+      return liveSnapshot;
+    }
+    const adapter = adapterRef.current;
+    if (!adapter || !state.startFen) {
+      return null;
+    }
+    try {
+      return adapter.inspectPosition(state.startFen, state.moves.slice(0, state.viewPly));
+    } catch {
+      return null;
+    }
+  }, [liveSnapshot, state.startFen, state.moves, state.viewPly]);
+
+  const liveOutcome: EffectiveOutcome = useMemo(() => {
+    if (state.terminationOverride) {
+      return state.terminationOverride;
+    }
+    if (liveSnapshot) {
+      return liveSnapshot.status;
+    }
+    return { kind: 'ongoing' };
+  }, [state.terminationOverride, liveSnapshot]);
+
+  const displayedOutcome: EffectiveOutcome = useMemo(() => {
+    if (state.viewPly === state.moves.length) {
+      return liveOutcome;
+    }
+    return viewSnapshot?.status ?? { kind: 'ongoing' };
+  }, [state.viewPly, state.moves.length, liveOutcome, viewSnapshot]);
+
+  const startMeta = useMemo(() => parseStartFenMeta(state.startFen), [state.startFen]);
+  const isLiveTerminal = liveOutcome.kind !== 'ongoing';
+  const isTimed = state.mode !== 'analysis' && state.timeControl.baseMs > 0;
+  const gameStarted =
+    state.moves.length > 0 || (state.mode === 'play_ai' && startMeta.side !== state.humanColor);
+  const clockRunning = adapterReady && isTimed && !isLiveTerminal && gameStarted;
+
+  const handleTimeout = useCallback((loser: ColorCode) => {
+    adapterRef.current?.cancelSearch();
+    dispatch({ type: 'FLAG_TIMEOUT', loser });
   }, []);
 
-  const lastMove = useMemo(() => {
-    const last = uciMoves[uciMoves.length - 1];
-    if (!last || last.length < 4) {
-      return null;
-    }
-    const from = (last.charCodeAt(1) - 49) * 8 + (last.charCodeAt(0) - 97);
-    const to = (last.charCodeAt(3) - 49) * 8 + (last.charCodeAt(2) - 97);
-    if (from < 0 || from > 63 || to < 0 || to > 63) {
-      return null;
-    }
-    return { from, to };
-  }, [uciMoves]);
+  const clock = useChessClock({
+    enabled: isTimed,
+    baseMs: state.timeControl.baseMs,
+    incMs: state.timeControl.incMs,
+    activeColor: liveSnapshot?.sideToMove ?? 'w',
+    running: clockRunning,
+    sessionId: state.gameSessionId,
+    timedOut: state.terminationOverride?.kind === 'timeout',
+    onTimeout: handleTimeout,
+  });
 
-  const applyMove = (baseFen: string, baseMoves: string[], uci: string) => {
-    const adapter = adapterRef.current;
-    if (!adapter || !baseFen) {
-      return;
-    }
-    const nextMoves = [...baseMoves, uci];
-    try {
-      const nextSnap = adapter.inspectPosition(baseFen, nextMoves);
-      setUciMoves(nextMoves);
-      setSnapshot(nextSnap);
-      setSearchError(null);
-    } catch (err: unknown) {
-      setSearchError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleMove = (uci: string) => {
-    const adapter = adapterRef.current;
-    if (!adapter || !startFen) {
-      return;
-    }
-    if (searching) {
-      searchGenRef.current += 1;
-      adapter.cancelSearch();
-      setSearching(false);
-    }
-    applyMove(startFen, uciMoves, uci);
-  };
-
-  const handleNewGame = () => {
-    const adapter = adapterRef.current;
-    if (!adapter) {
-      return;
-    }
-    searchGenRef.current += 1;
-    adapter.cancelSearch();
-    adapter.clearHash();
-    const fen = adapter.startposFen();
-    setStartFen(fen);
-    setUciMoves([]);
-    setSnapshot(adapter.inspectPosition(fen, []));
-    setSearching(false);
-    setSearchInfo(null);
-    setSearchError(null);
-  };
-
-  const handleAskEngine = () => {
-    const adapter = adapterRef.current;
-    if (!adapter || !snapshot || snapshot.status.kind !== 'ongoing') {
-      return;
-    }
-    const gen = ++searchGenRef.current;
-    const reqFen = startFen;
-    const reqMoves = [...uciMoves];
-    setSearching(true);
-    setSearchInfo(null);
-    setSearchError(null);
-
-    adapter
-      .startSearch({
-        startFen: reqFen,
-        uciMoves: reqMoves,
-        limits: { maxDepth: 5 },
-        evalMode: 'nnue',
-        onInfo: (info) => {
-          if (searchGenRef.current === gen) {
-            setSearchInfo(info);
+  const handleEngineMove = useCallback(
+    (uci: string) => {
+      const adapter = adapterRef.current;
+      if (
+        !adapter ||
+        !state.startFen ||
+        state.terminationOverride ||
+        state.viewPly !== state.moves.length
+      ) {
+        return;
+      }
+      const mover = liveSnapshot?.sideToMove ?? 'w';
+      const nextMoves = [...state.moves, uci];
+      try {
+        // Validate via vanguard-wasm before mutating timeline.
+        adapter.inspectPosition(state.startFen, nextMoves);
+        if (isTimed) {
+          const { timedOut } = clock.commitMove(mover);
+          if (timedOut) {
+            return;
           }
-        },
-      })
-      .then((res) => {
-        if (searchGenRef.current !== gen) {
-          return;
         }
-        setSearching(false);
-        if (res?.bestMoveUci) {
-          applyMove(reqFen, reqMoves, res.bestMoveUci);
+        dispatch({ type: 'PLAY_MOVE', uci });
+        setActionError(null);
+      } catch (err: unknown) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [state.startFen, state.moves, state.viewPly, state.terminationOverride, liveSnapshot, isTimed, clock],
+  );
+
+  const engine = useEngineController({
+    adapter: adapterRef.current,
+    ready: adapterReady,
+    sessionId: state.gameSessionId,
+    mode: state.mode,
+    startFen: state.startFen,
+    moves: state.moves,
+    viewPly: state.viewPly,
+    snapshot: viewSnapshot,
+    humanColor: state.humanColor,
+    engineConfig: state.engineConfig,
+    timeControl: state.timeControl,
+    analysisRunning: state.analysisRunning,
+    isTerminal: isLiveTerminal,
+    getClockTimes: clock.getRemainingTimes,
+    onEngineMove: handleEngineMove,
+  });
+
+  const handleHumanMove = useCallback(
+    (uci: string) => {
+      const adapter = adapterRef.current;
+      if (!adapter || !state.startFen || !viewSnapshot) {
+        return;
+      }
+      engine.cancelNow();
+      const baseMoves = state.moves.slice(0, state.viewPly);
+      const nextMoves = [...baseMoves, uci];
+      try {
+        adapter.inspectPosition(state.startFen, nextMoves);
+        if (isTimed && state.viewPly === state.moves.length && !isLiveTerminal) {
+          const { timedOut } = clock.commitMove(viewSnapshot.sideToMove);
+          if (timedOut) {
+            return;
+          }
         }
-      })
-      .catch((err: unknown) => {
-        if (searchGenRef.current !== gen) {
-          return;
-        }
-        setSearching(false);
-        setSearchError(err instanceof Error ? err.message : String(err));
+        dispatch({ type: 'PLAY_MOVE', uci });
+        setActionError(null);
+      } catch (err: unknown) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [state.startFen, state.moves, state.viewPly, viewSnapshot, engine, isTimed, isLiveTerminal, clock],
+  );
+
+  const handleJumpToPly = useCallback(
+    (ply: number) => {
+      engine.cancelNow();
+      dispatch({ type: 'JUMP_TO_PLY', ply });
+    },
+    [engine],
+  );
+
+  const handleStepPly = useCallback(
+    (delta: -1 | 1) => {
+      engine.cancelNow();
+      dispatch({ type: 'STEP_PLY', delta });
+    },
+    [engine],
+  );
+
+  const handleJumpStart = useCallback(() => {
+    engine.cancelNow();
+    dispatch({ type: 'JUMP_START' });
+  }, [engine]);
+
+  const handleJumpEnd = useCallback(() => {
+    engine.cancelNow();
+    dispatch({ type: 'JUMP_END' });
+  }, [engine]);
+
+  const handleUndo = useCallback(() => {
+    engine.cancelNow();
+    dispatch({ type: 'UNDO' });
+    setActionError(null);
+  }, [engine]);
+
+  const handleResign = useCallback(() => {
+    if (isLiveTerminal || !liveSnapshot || state.mode === 'analysis') {
+      return;
+    }
+    engine.cancelNow();
+    const loser =
+      state.mode === 'play_ai' ? state.humanColor : liveSnapshot.sideToMove;
+    dispatch({ type: 'RESIGN', loser });
+  }, [isLiveTerminal, liveSnapshot, state.mode, state.humanColor, engine]);
+
+  const handleStartNewGame = useCallback(
+    (config: {
+      mode: GameMode;
+      sideChoice: SideChoice;
+      timeControl: TimeControlConfig;
+      engineConfig: EngineConfig;
+    }) => {
+      const adapter = adapterRef.current;
+      engine.cancelNow();
+      adapter?.clearHash();
+      const resolvedHumanColor = resolveSideChoice(config.sideChoice);
+      const startFen = adapter ? adapter.startposFen() : state.startFen;
+      dispatch({
+        type: 'NEW_GAME',
+        mode: config.mode,
+        sideChoice: config.sideChoice,
+        resolvedHumanColor,
+        timeControl: config.timeControl,
+        engineConfig: config.engineConfig,
+        startFen,
       });
+      setActionError(null);
+    },
+    [engine, state.startFen],
+  );
+
+  const handleQuickNewGame = useCallback(() => {
+    setNewGameOpen(true);
+  }, []);
+
+  const handleLoadPosition = useCallback(
+    (newStartFen: string, uciMoves: string[]) => {
+      engine.cancelNow();
+      adapterRef.current?.clearHash();
+      dispatch({ type: 'LOAD_POSITION', startFen: newStartFen, uciMoves });
+      setActionError(null);
+    },
+    [engine],
+  );
+
+  const handleSetMode = useCallback(
+    (nextMode: GameMode) => {
+      engine.cancelNow();
+      dispatch({ type: 'SET_MODE', mode: nextMode });
+      setActionError(null);
+    },
+    [engine],
+  );
+
+  const closeActiveModal = useCallback(() => {
+    setRulesOpen(false);
+    setNewGameOpen(false);
+  }, []);
+
+  useKeyboardShortcuts({
+    mode: state.mode,
+    modalOpen: rulesOpen || newGameOpen,
+    onStepBack: useCallback(() => handleStepPly(-1), [handleStepPly]),
+    onStepForward: useCallback(() => handleStepPly(1), [handleStepPly]),
+    onJumpStart: handleJumpStart,
+    onJumpEnd: handleJumpEnd,
+    onFlip: useCallback(() => dispatch({ type: 'FLIP_BOARD' }), []),
+    onToggleAnalysis: useCallback(() => dispatch({ type: 'TOGGLE_ANALYSIS' }), []),
+    onCloseModal: closeActiveModal,
+  });
+
+  const lastMove = useMemo(
+    () => parseUciSquares(state.viewPly > 0 ? state.moves[state.viewPly - 1] : undefined),
+    [state.moves, state.viewPly],
+  );
+
+  const isAnalysisMode = state.mode === 'analysis';
+  const boardInteractive = useMemo(() => {
+    if (!adapterReady || !viewSnapshot || viewSnapshot.status.kind !== 'ongoing') {
+      return false;
+    }
+    if (state.viewPly === state.moves.length && state.terminationOverride !== null) {
+      return false;
+    }
+    if (state.mode === 'play_ai') {
+      return viewSnapshot.sideToMove === state.humanColor;
+    }
+    return true;
+  }, [adapterReady, viewSnapshot, state.viewPly, state.moves.length, state.terminationOverride, state.mode, state.humanColor]);
+
+  const topColor: ColorCode = state.flipped ? 'w' : 'b';
+  const bottomColor: ColorCode = state.flipped ? 'b' : 'w';
+
+  const labelForColor = (color: ColorCode): string => {
+    const colorName = color === 'w' ? 'White' : 'Black';
+    if (state.mode === 'play_ai') {
+      if (color === state.humanColor) {
+        return `You (${colorName})`;
+      }
+      return `Vanguard (${state.engineConfig.evalMode.toUpperCase()})`;
+    }
+    return colorName;
   };
 
-  const handleStopSearch = () => {
-    searchGenRef.current += 1;
-    adapterRef.current?.cancelSearch();
-    setSearching(false);
+  const clockMsFor = (color: ColorCode): number | null => {
+    if (!isTimed) {
+      return null;
+    }
+    return color === 'w' ? clock.times.wMs : clock.times.bMs;
   };
 
-  const badge = snapshot ? statusBadge(snapshot.status) : null;
+  const activeTurnColor = viewSnapshot?.sideToMove ?? 'w';
+  const canUndo = state.viewPly > 0 && state.moves.length > 0;
+  const canResign = state.mode !== 'analysis' && !isLiveTerminal && adapterReady;
+
+  const evalBarTerminal =
+    displayedOutcome.kind === 'checkmate' ||
+    displayedOutcome.kind === 'stalemate_loss' ||
+    displayedOutcome.kind === 'draw'
+      ? displayedOutcome
+      : undefined;
 
   return (
-    <div className="min-h-dvh w-full" style={{ backgroundColor: 'var(--bg-app)', color: 'var(--text-primary)' }}>
+    <div
+      className="min-h-dvh w-full overflow-x-hidden"
+      style={{ backgroundColor: 'var(--bg-app)', color: 'var(--text-primary)' }}
+    >
       <header
-        className="border-b px-4 py-3"
+        className="border-b px-3 py-2 sm:px-4"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
-        <div className="mx-auto flex max-w-[1160px] flex-wrap items-center justify-between gap-3">
+        <div className="mx-auto flex max-w-[1160px] flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
-            <span className="text-base font-bold tracking-wider">VANGUARD</span>
-            <span
-              className="rounded px-2 py-0.5 text-xs font-medium"
-              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
+            <span className="text-sm font-bold tracking-widest sm:text-base">VANGUARD</span>
+            <nav
+              className="flex overflow-hidden rounded border"
+              style={{ borderColor: 'var(--border)' }}
+              aria-label="Game mode"
             >
-              Phase G2 Shell
-            </span>
+              {MODE_TABS.map((tab) => {
+                const active = state.mode === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => handleSetMode(tab.id)}
+                    className="min-h-[44px] px-2.5 text-xs font-semibold transition-colors lg:min-h-[34px] lg:px-3"
+                    style={{
+                      backgroundColor: active ? 'var(--accent)' : 'var(--bg-elevated)',
+                      color: active ? '#ffffff' : 'var(--text-muted)',
+                    }}
+                  >
+                    <span className="hidden sm:inline">{tab.label}</span>
+                    <span className="sm:hidden">{tab.shortLabel}</span>
+                  </button>
+                );
+              })}
+            </nav>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="sr-only" htmlFor="board-theme-select">
-              Board Theme
-            </label>
-            <select
-              id="board-theme-select"
-              value={themeId}
-              onChange={(e) => setThemeId(e.target.value as BoardThemeId)}
-              className="min-h-[44px] rounded border px-2.5 text-xs font-medium focus:outline-none sm:min-h-[36px]"
-              style={{
-                backgroundColor: 'var(--bg-elevated)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {BOARD_THEME_LIST.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
-
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setFlipped((f) => !f)}
-              className="min-h-[44px] rounded border px-3 text-xs font-medium transition-colors sm:min-h-[36px]"
+              onClick={() => setRulesOpen(true)}
+              className="min-h-[44px] rounded border px-3 text-xs font-semibold transition-colors lg:min-h-[34px]"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
                 borderColor: 'var(--border)',
                 color: 'var(--text-primary)',
               }}
             >
-              Flip
+              Rules
             </button>
-
             <button
               type="button"
-              onClick={handleNewGame}
-              className="min-h-[44px] rounded px-3 text-xs font-semibold text-white transition-colors sm:min-h-[36px]"
+              onClick={handleQuickNewGame}
+              className="min-h-[44px] rounded px-3 text-xs font-semibold text-white transition-colors lg:min-h-[34px]"
               style={{ backgroundColor: 'var(--accent)' }}
             >
               New Game
@@ -250,143 +470,390 @@ export function App() {
         </div>
       </header>
 
-      <main className="mx-auto grid max-w-[1160px] grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(0,640px)_360px] lg:justify-center lg:gap-6 lg:p-6">
-        <section className="mx-auto w-full max-w-[640px]">
-          {initError && (
-            <div
-              className="rounded border p-4 text-sm"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--status-mate)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              Failed to initialize Vanguard WASM: {initError}
+      <main className="mx-auto grid max-w-[1160px] grid-cols-1 gap-3 p-2.5 sm:p-4 lg:grid-cols-[minmax(0,680px)_360px] lg:justify-center lg:gap-6 lg:p-6">
+        {/* Left Column: EvalBar (Analysis Mode only) + PlayerBars + Square Board */}
+        <section className="mx-auto flex w-full max-w-[680px] flex-col gap-2">
+          {isAnalysisMode && (
+            <div className="sm:hidden">
+              <EvalBar
+                scoreCp={engine.whiteScoreCp}
+                mateMoves={engine.whiteMateMoves}
+                flipped={state.flipped}
+                terminalStatus={evalBarTerminal}
+                orientation="horizontal"
+              />
             </div>
           )}
 
-          {!ready && !initError && (
-            <div
-              className="flex aspect-square w-full items-center justify-center rounded border text-sm"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-muted)',
-              }}
-            >
-              Loading Vanguard engine...
-            </div>
-          )}
+          <div className="flex w-full items-stretch gap-2">
+            {isAnalysisMode && (
+              <div className="hidden py-[48px] sm:flex">
+                <EvalBar
+                  scoreCp={engine.whiteScoreCp}
+                  mateMoves={engine.whiteMateMoves}
+                  flipped={state.flipped}
+                  terminalStatus={evalBarTerminal}
+                  orientation="vertical"
+                />
+              </div>
+            )}
 
-          {ready && snapshot && (
-            <Board
-              snapshot={snapshot}
-              flipped={flipped}
-              themeId={themeId}
-              lastMove={lastMove}
-              interactive={snapshot.status.kind === 'ongoing'}
-              onMove={handleMove}
-            />
-          )}
-        </section>
+            <div className="flex min-w-0 flex-1 flex-col gap-2">
+              <PlayerBar
+                label={labelForColor(topColor)}
+                color={topColor}
+                isActiveTurn={
+                  displayedOutcome.kind === 'ongoing' && activeTurnColor === topColor
+                }
+                thinking={
+                  state.mode === 'play_ai' &&
+                  engine.engineThinking &&
+                  topColor !== state.humanColor
+                }
+                clockMs={clockMsFor(topColor)}
+                lowTime={isTimed && !isLiveTerminal && (clockMsFor(topColor) ?? Infinity) < 10_000}
+              />
 
-        <aside
-          className="flex flex-col gap-4 rounded-md border p-4"
-          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-        >
-          {badge && (
-            <div
-              className="rounded px-3 py-2 text-sm font-semibold"
-              style={{ backgroundColor: badge.color, color: badge.textColor }}
-            >
-              {badge.label}
-            </div>
-          )}
+              <div className="mx-auto w-full max-w-[640px]">
+                {initError && (
+                  <div
+                    className="rounded border p-4 text-sm"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--status-mate)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    Failed to initialize Vanguard WASM: {initError}
+                  </div>
+                )}
 
-          <div className="flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
-              <span>Side to move</span>
-              <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                {snapshot?.sideToMove === 'b' ? 'Black' : 'White'}
-              </span>
-            </div>
-            <div className="flex items-center justify-between text-xs" style={{ color: 'var(--text-muted)' }}>
-              <span>Plies played</span>
-              <span className="font-mono-tabular" style={{ color: 'var(--text-primary)' }}>
-                {snapshot?.historySan.length ?? 0}
-              </span>
+                {!adapterReady && !initError && (
+                  <div
+                    className="flex aspect-square w-full items-center justify-center rounded border text-sm"
+                    style={{
+                      backgroundColor: 'var(--bg-surface)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-muted)',
+                    }}
+                  >
+                    Loading Vanguard engine...
+                  </div>
+                )}
+
+                {adapterReady && viewSnapshot && (
+                  <Board
+                    snapshot={viewSnapshot}
+                    flipped={state.flipped}
+                    themeId={state.themeId}
+                    lastMove={lastMove}
+                    bestMoveArrow={isAnalysisMode ? engine.bestMoveArrow : null}
+                    interactive={boardInteractive}
+                    onMove={handleHumanMove}
+                  />
+                )}
+              </div>
+
+              <PlayerBar
+                label={labelForColor(bottomColor)}
+                color={bottomColor}
+                isActiveTurn={
+                  displayedOutcome.kind === 'ongoing' && activeTurnColor === bottomColor
+                }
+                thinking={
+                  state.mode === 'play_ai' &&
+                  engine.engineThinking &&
+                  bottomColor !== state.humanColor
+                }
+                clockMs={clockMsFor(bottomColor)}
+                lowTime={isTimed && !isLiveTerminal && (clockMsFor(bottomColor) ?? Infinity) < 10_000}
+              />
             </div>
           </div>
 
-          <div className="flex gap-2">
+          {/* Mobile thumb-friendly quick transport bar */}
+          <div className="grid grid-cols-6 gap-1 lg:hidden">
             <button
               type="button"
-              disabled={!ready || searching || snapshot?.status.kind !== 'ongoing'}
-              onClick={handleAskEngine}
-              className="min-h-[44px] flex-1 rounded px-3 text-sm font-semibold text-white disabled:opacity-50"
-              style={{ backgroundColor: 'var(--accent)' }}
+              disabled={state.viewPly <= 0}
+              onClick={handleJumpStart}
+              aria-label="First move"
+              className="min-h-[44px] rounded border text-sm font-semibold disabled:opacity-35"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
             >
-              {searching ? 'Searching...' : 'Ask Engine (d5)'}
+              |&lt;
             </button>
-            {searching && (
+            <button
+              type="button"
+              disabled={state.viewPly <= 0}
+              onClick={() => handleStepPly(-1)}
+              aria-label="Back one move"
+              className="min-h-[44px] rounded border text-sm font-semibold disabled:opacity-35"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              &lt;
+            </button>
+            <button
+              type="button"
+              disabled={state.viewPly >= state.moves.length}
+              onClick={() => handleStepPly(1)}
+              aria-label="Forward one move"
+              className="min-h-[44px] rounded border text-sm font-semibold disabled:opacity-35"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              &gt;
+            </button>
+            <button
+              type="button"
+              disabled={state.viewPly >= state.moves.length}
+              onClick={handleJumpEnd}
+              aria-label="Latest move"
+              className="min-h-[44px] rounded border text-sm font-semibold disabled:opacity-35"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              &gt;|
+            </button>
+            <button
+              type="button"
+              disabled={!canUndo}
+              onClick={handleUndo}
+              className="min-h-[44px] rounded border text-xs font-semibold disabled:opacity-35"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={() => dispatch({ type: 'FLIP_BOARD' })}
+              className="min-h-[44px] rounded border text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              Flip
+            </button>
+          </div>
+        </section>
+
+        {/* Right Column (Desktop full stack / Mobile tabbed panel) */}
+        <aside className="flex flex-col gap-3">
+          <GameStatusBanner outcome={displayedOutcome} />
+
+          {isAnalysisMode && (
+            <AnalysisPanel
+              running={state.analysisRunning}
+              evalMode={state.engineConfig.evalMode}
+              notation={state.notation}
+              whiteScoreCp={engine.whiteScoreCp}
+              whiteMateMoves={engine.whiteMateMoves}
+              pvLines={engine.pvLines}
+              stats={engine.analysisStats}
+              terminalStatus={viewSnapshot?.status ?? { kind: 'ongoing' }}
+              error={engine.searchError}
+              onToggleRunning={() => dispatch({ type: 'TOGGLE_ANALYSIS' })}
+              onChangeEvalMode={(evalMode) =>
+                dispatch({ type: 'UPDATE_ENGINE_CONFIG', patch: { evalMode } })
+              }
+            />
+          )}
+
+          {(actionError || (!isAnalysisMode && engine.searchError)) && (
+            <div
+              role="alert"
+              className="rounded border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--status-mate)',
+                color: 'var(--status-mate)',
+              }}
+            >
+              {actionError || engine.searchError}
+            </div>
+          )}
+
+          {/* Mobile Tab Bar */}
+          <div
+            className="grid grid-cols-3 overflow-hidden rounded-md border lg:hidden"
+            style={{ borderColor: 'var(--border)' }}
+            role="tablist"
+            aria-label="Game panels"
+          >
+            {(
+              [
+                { id: 'moves', label: 'Moves' },
+                { id: 'controls', label: 'Controls' },
+                { id: 'fen', label: 'FEN' },
+              ] as const
+            ).map((tab) => (
               <button
+                key={tab.id}
                 type="button"
-                onClick={handleStopSearch}
-                className="min-h-[44px] rounded border px-3 text-sm font-semibold"
+                role="tab"
+                aria-selected={mobileTab === tab.id}
+                onClick={() => setMobileTab(tab.id)}
+                className="min-h-[44px] text-xs font-semibold"
                 style={{
-                  backgroundColor: 'var(--bg-elevated)',
-                  borderColor: 'var(--border)',
-                  color: 'var(--text-primary)',
+                  backgroundColor:
+                    mobileTab === tab.id ? 'var(--bg-elevated)' : 'var(--bg-surface)',
+                  color:
+                    mobileTab === tab.id ? 'var(--text-primary)' : 'var(--text-muted)',
                 }}
               >
-                Stop
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Moves Panel */}
+          <div className={mobileTab === 'moves' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'}>
+            <MoveList
+              movesSan={liveSnapshot?.historySan ?? []}
+              movesUci={liveSnapshot?.historyUci ?? state.moves}
+              startFullmove={startMeta.fullmove}
+              startSide={startMeta.side}
+              viewPly={state.viewPly}
+              notation={state.notation}
+              onToggleNotation={(notation) =>
+                dispatch({ type: 'SET_NOTATION', notation })
+              }
+              onJumpToPly={handleJumpToPly}
+              onStep={handleStepPly}
+              onJumpStart={handleJumpStart}
+              onJumpEnd={handleJumpEnd}
+            />
+          </div>
+
+          {/* Desktop 2x2 Action Grid */}
+          <div className="hidden grid-cols-2 gap-2 lg:grid">
+            <button
+              type="button"
+              disabled={!canUndo}
+              onClick={handleUndo}
+              className="min-h-[38px] rounded border px-3 text-xs font-semibold disabled:opacity-40"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={() => dispatch({ type: 'FLIP_BOARD' })}
+              className="min-h-[38px] rounded border px-3 text-xs font-semibold"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              Flip Board
+            </button>
+            <button
+              type="button"
+              onClick={handleQuickNewGame}
+              className="min-h-[38px] rounded px-3 text-xs font-semibold text-white"
+              style={{ backgroundColor: 'var(--accent)' }}
+            >
+              New Game
+            </button>
+            <button
+              type="button"
+              disabled={!canResign}
+              onClick={handleResign}
+              className="min-h-[38px] rounded border px-3 text-xs font-semibold disabled:opacity-40"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              Resign
+            </button>
+          </div>
+
+          {/* Controls Panel */}
+          <div
+            className={
+              mobileTab === 'controls'
+                ? 'flex flex-col gap-2'
+                : 'hidden lg:flex lg:flex-col lg:gap-2'
+            }
+          >
+            <GameSettingsPanel
+              mode={state.mode}
+              themeId={state.themeId}
+              engineConfig={state.engineConfig}
+              onChangeTheme={(themeId) => dispatch({ type: 'SET_THEME', themeId })}
+              onUpdateEngineConfig={(patch) =>
+                dispatch({ type: 'UPDATE_ENGINE_CONFIG', patch })
+              }
+            />
+            {canResign && (
+              <button
+                type="button"
+                onClick={handleResign}
+                className="min-h-[44px] rounded border px-3 text-xs font-semibold lg:hidden"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--status-mate)',
+                  color: 'var(--status-mate)',
+                }}
+              >
+                Resign Game
               </button>
             )}
           </div>
 
-          {searchInfo && (
-            <div
-              className="rounded border p-2.5 text-xs"
-              style={{ backgroundColor: 'var(--bg-app)', borderColor: 'var(--border)' }}
-            >
-              <div className="font-mono-tabular flex justify-between" style={{ color: 'var(--text-primary)' }}>
-                <span>d{searchInfo.depth}</span>
-                <span>
-                  {searchInfo.mateMoves !== null
-                    ? `M${searchInfo.mateMoves}`
-                    : `${(searchInfo.scoreCp / 100).toFixed(2)}`}
-                </span>
-                <span>{Math.round(searchInfo.nps / 1000)}k nps</span>
-              </div>
-              {searchInfo.pvSan.length > 0 && (
-                <div className="font-mono-tabular mt-1 truncate" style={{ color: 'var(--text-muted)' }}>
-                  {searchInfo.pvSan.join(' ')}
-                </div>
-              )}
-            </div>
-          )}
-
-          {searchError && (
-            <div className="text-xs" style={{ color: 'var(--status-mate)' }}>
-              {searchError}
-            </div>
-          )}
-
-          {snapshot && snapshot.historySan.length > 0 && (
-            <div
-              className="rounded border p-2.5 text-xs"
-              style={{ backgroundColor: 'var(--bg-app)', borderColor: 'var(--border)' }}
-            >
-              <div className="mb-1 font-semibold" style={{ color: 'var(--text-muted)' }}>
-                Moves
-              </div>
-              <div className="font-mono-tabular leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-                {snapshot.historySan.join(' ')}
-              </div>
-            </div>
-          )}
+          {/* FEN & Move I/O */}
+          <div className={mobileTab === 'fen' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'}>
+            <FenMoveIO
+              adapter={adapterRef.current}
+              currentFen={viewSnapshot?.fen ?? state.startFen}
+              startFen={state.startFen}
+              movesSan={liveSnapshot?.historySan ?? []}
+              movesUci={liveSnapshot?.historyUci ?? state.moves}
+              notation={state.notation}
+              onLoadPosition={handleLoadPosition}
+            />
+          </div>
         </aside>
       </main>
+
+      <NewGameModal
+        open={newGameOpen}
+        initialMode={state.mode}
+        initialSideChoice={state.sideChoice}
+        initialTimeControl={state.timeControl}
+        initialEngineConfig={state.engineConfig}
+        onStart={handleStartNewGame}
+        onClose={() => setNewGameOpen(false)}
+      />
+
+      <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} />
     </div>
   );
 }

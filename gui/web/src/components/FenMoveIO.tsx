@@ -1,0 +1,233 @@
+import { useEffect, useRef, useState } from 'react';
+import type { EngineAdapter } from '../engine';
+import type { NotationMode } from '../state/gameTypes';
+
+export interface FenMoveIOProps {
+  adapter: EngineAdapter | null;
+  currentFen: string;
+  startFen: string;
+  movesSan: string[];
+  movesUci: string[];
+  notation: NotationMode;
+  onLoadPosition: (startFen: string, uciMoves: string[]) => void;
+}
+
+async function safeCopy(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Clipboard access can be unavailable in non-HTTPS contexts or tests.
+  }
+  return false;
+}
+
+export function FenMoveIO({
+  adapter,
+  currentFen,
+  startFen,
+  movesSan,
+  movesUci,
+  notation,
+  onLoadPosition,
+}: FenMoveIOProps) {
+  const [fenInput, setFenInput] = useState('');
+  const [movesInput, setMovesInput] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<'fen' | 'moves' | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashCopied = (field: 'fen' | 'moves') => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    setCopiedField(field);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedField(null);
+    }, 1500);
+  };
+
+  const handleCopyFen = async () => {
+    const ok = await safeCopy(currentFen);
+    if (ok) {
+      flashCopied('fen');
+    } else {
+      setCopiedField(null);
+    }
+  };
+
+  const handleCopyMoves = async () => {
+    const text = (notation === 'san' ? movesSan : movesUci).join(' ');
+    const ok = await safeCopy(text);
+    if (ok) {
+      flashCopied('moves');
+    } else {
+      setCopiedField(null);
+    }
+  };
+
+  const handleLoadFen = () => {
+    if (!adapter) {
+      return;
+    }
+    const trimmed = fenInput.trim();
+    if (!trimmed) {
+      setError('Enter a FEN string to load.');
+      return;
+    }
+    try {
+      const snap = adapter.inspectPosition(trimmed, []);
+      onLoadPosition(snap.fen, []);
+      setFenInput('');
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleLoadMoves = () => {
+    if (!adapter) {
+      return;
+    }
+    const trimmed = movesInput.trim();
+    if (!trimmed) {
+      setError('Paste SAN or UCI moves to load.');
+      return;
+    }
+    try {
+      const baseFen = startFen || adapter.startposFen();
+      const parsed = adapter.parseMoveSequence(baseFen, trimmed);
+      onLoadPosition(parsed.startFen, parsed.uciMoves);
+      setMovesInput('');
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  return (
+    <section
+      className="flex flex-col gap-3 rounded-md border p-3"
+      style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+      aria-label="FEN and move import export"
+    >
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+            FEN
+          </span>
+          <button
+            type="button"
+            onClick={handleCopyFen}
+            className="min-h-[44px] px-2 text-[11px] font-semibold lg:min-h-0 lg:px-0"
+            style={{ color: 'var(--accent-hover)' }}
+          >
+            {copiedField === 'fen' ? 'Copied' : 'Copy FEN'}
+          </button>
+        </div>
+        <input
+          type="text"
+          readOnly
+          value={currentFen}
+          aria-label="Current normalized FEN"
+          className="font-mono-tabular w-full rounded border px-2 py-1.5 text-[11px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          style={{
+            backgroundColor: 'var(--bg-app)',
+            borderColor: 'var(--border)',
+            color: 'var(--text-primary)',
+          }}
+        />
+        <div className="flex gap-1.5">
+          <input
+            type="text"
+            value={fenInput}
+            onChange={(e) => setFenInput(e.target.value)}
+            placeholder="Paste FEN to load..."
+            aria-label="Load FEN input"
+            className="font-mono-tabular min-w-0 flex-1 rounded border px-2 py-1.5 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            style={{
+              backgroundColor: 'var(--bg-app)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          />
+          <button
+            type="button"
+            disabled={!adapter}
+            onClick={handleLoadFen}
+            className="min-h-[44px] shrink-0 rounded border px-3 text-xs font-semibold disabled:opacity-40 lg:min-h-[36px] lg:px-2.5"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            Load
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+            Moves ({notation.toUpperCase()})
+          </span>
+          <button
+            type="button"
+            onClick={handleCopyMoves}
+            disabled={movesUci.length === 0}
+            className="min-h-[44px] px-2 text-[11px] font-semibold disabled:opacity-40 lg:min-h-0 lg:px-0"
+            style={{ color: 'var(--accent-hover)' }}
+          >
+            {copiedField === 'moves' ? 'Copied' : 'Copy Moves'}
+          </button>
+        </div>
+        <div className="flex gap-1.5">
+          <input
+            type="text"
+            value={movesInput}
+            onChange={(e) => setMovesInput(e.target.value)}
+            placeholder="Paste SAN or UCI moves..."
+            aria-label="Load move list input"
+            className="font-mono-tabular min-w-0 flex-1 rounded border px-2 py-1.5 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            style={{
+              backgroundColor: 'var(--bg-app)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          />
+          <button
+            type="button"
+            disabled={!adapter}
+            onClick={handleLoadMoves}
+            className="min-h-[44px] shrink-0 rounded border px-3 text-xs font-semibold disabled:opacity-40 lg:min-h-[36px] lg:px-2.5"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            Import
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="text-xs" style={{ color: 'var(--status-mate)' }}>
+          {error}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,334 @@
+import type { ColorCode, SearchLimits } from '../engine';
+import type { BoardThemeId } from '../theme/boardThemes';
+import {
+  DEFAULT_ENGINE_CONFIG,
+  DEFAULT_TIME_CONTROL,
+  type ClockTimes,
+  type EngineConfig,
+  type GameMode,
+  type GameState,
+  type NotationMode,
+  type SideChoice,
+  type TimeControlConfig,
+} from './gameTypes';
+
+export type GameAction =
+  | { type: 'INIT_STARTPOS'; startFen: string }
+  | { type: 'PLAY_MOVE'; uci: string }
+  | { type: 'JUMP_TO_PLY'; ply: number }
+  | { type: 'STEP_PLY'; delta: -1 | 1 }
+  | { type: 'JUMP_START' }
+  | { type: 'JUMP_END' }
+  | { type: 'UNDO' }
+  | {
+      type: 'NEW_GAME';
+      mode?: GameMode;
+      sideChoice?: SideChoice;
+      resolvedHumanColor?: ColorCode;
+      timeControl?: TimeControlConfig;
+      engineConfig?: EngineConfig;
+      startFen?: string;
+    }
+  | { type: 'SET_MODE'; mode: GameMode }
+  | { type: 'LOAD_POSITION'; startFen: string; uciMoves?: string[] }
+  | { type: 'RESIGN'; loser: ColorCode }
+  | { type: 'FLAG_TIMEOUT'; loser: ColorCode }
+  | { type: 'FLIP_BOARD' }
+  | { type: 'SET_THEME'; themeId: BoardThemeId }
+  | { type: 'SET_NOTATION'; notation: NotationMode }
+  | { type: 'UPDATE_ENGINE_CONFIG'; patch: Partial<EngineConfig> }
+  | { type: 'UPDATE_TIME_CONTROL'; timeControl: TimeControlConfig }
+  | { type: 'TOGGLE_ANALYSIS' }
+  | { type: 'SET_ANALYSIS_RUNNING'; running: boolean };
+
+export function clampDepth(depth: number): number {
+  if (!Number.isFinite(depth)) {
+    return 6;
+  }
+  return Math.max(1, Math.min(16, Math.round(depth)));
+}
+
+export function clampMovetimeMs(ms: number): number {
+  if (!Number.isFinite(ms)) {
+    return 1000;
+  }
+  return Math.max(50, Math.min(10000, Math.round(ms)));
+}
+
+export function createInitialGameState(startFen = ''): GameState {
+  return {
+    mode: 'play_ai',
+    startFen,
+    moves: [],
+    viewPly: 0,
+    humanColor: 'w',
+    sideChoice: 'w',
+    engineConfig: { ...DEFAULT_ENGINE_CONFIG },
+    timeControl: { ...DEFAULT_TIME_CONTROL },
+    notation: 'san',
+    flipped: false,
+    themeId: 'slate',
+    analysisRunning: false,
+    terminationOverride: null,
+    gameSessionId: 0,
+  };
+}
+
+/** Determine side to move at a given ply from `startFen` without parsing chess rules. */
+function sideToMoveAtPly(startFen: string, ply: number): ColorCode {
+  const parts = startFen.trim().split(/\s+/);
+  const startSide: ColorCode = parts[1] === 'b' ? 'b' : 'w';
+  if (ply % 2 === 0) {
+    return startSide;
+  }
+  return startSide === 'w' ? 'b' : 'w';
+}
+
+export function gameReducer(state: GameState, action: GameAction): GameState {
+  switch (action.type) {
+    case 'INIT_STARTPOS':
+      return {
+        ...state,
+        startFen: action.startFen,
+        moves: [],
+        viewPly: 0,
+        terminationOverride: null,
+      };
+
+    case 'PLAY_MOVE': {
+      const nextMoves = [...state.moves.slice(0, state.viewPly), action.uci];
+      return {
+        ...state,
+        moves: nextMoves,
+        viewPly: nextMoves.length,
+        terminationOverride: null,
+      };
+    }
+
+    case 'JUMP_TO_PLY': {
+      const clamped = Math.max(0, Math.min(state.moves.length, action.ply));
+      return clamped === state.viewPly ? state : { ...state, viewPly: clamped };
+    }
+
+    case 'STEP_PLY': {
+      const clamped = Math.max(0, Math.min(state.moves.length, state.viewPly + action.delta));
+      return clamped === state.viewPly ? state : { ...state, viewPly: clamped };
+    }
+
+    case 'JUMP_START':
+      return state.viewPly === 0 ? state : { ...state, viewPly: 0 };
+
+    case 'JUMP_END':
+      return state.viewPly === state.moves.length
+        ? state
+        : { ...state, viewPly: state.moves.length };
+
+    case 'UNDO': {
+      if (state.viewPly === 0 || state.moves.length === 0) {
+        return state;
+      }
+
+      let targetPly = state.viewPly - 1;
+      if (state.mode === 'play_ai' && state.viewPly === state.moves.length) {
+        const currentSide = sideToMoveAtPly(state.startFen, state.moves.length);
+        if (currentSide === state.humanColor && state.moves.length >= 2) {
+          targetPly = state.moves.length - 2;
+        } else {
+          targetPly = state.moves.length - 1;
+        }
+      }
+
+      const nextMoves = state.moves.slice(0, Math.max(0, targetPly));
+      return {
+        ...state,
+        moves: nextMoves,
+        viewPly: nextMoves.length,
+        terminationOverride: null,
+      };
+    }
+
+    case 'NEW_GAME': {
+      const nextMode = action.mode ?? state.mode;
+      const nextSideChoice = action.sideChoice ?? state.sideChoice;
+      const nextHumanColor =
+        action.resolvedHumanColor ??
+        (nextSideChoice === 'b' ? 'b' : 'w');
+      const nextEngineConfig: EngineConfig = action.engineConfig
+        ? {
+            ...action.engineConfig,
+            customDepth: clampDepth(action.engineConfig.customDepth),
+            customMovetimeMs: clampMovetimeMs(action.engineConfig.customMovetimeMs),
+          }
+        : state.engineConfig;
+      const nextTimeControl = action.timeControl ?? state.timeControl;
+      const nextStartFen = action.startFen ?? state.startFen;
+
+      return {
+        ...state,
+        mode: nextMode,
+        startFen: nextStartFen,
+        moves: [],
+        viewPly: 0,
+        sideChoice: nextSideChoice,
+        humanColor: nextHumanColor,
+        engineConfig: nextEngineConfig,
+        timeControl: nextTimeControl,
+        flipped: nextMode === 'play_ai' ? nextHumanColor === 'b' : false,
+        analysisRunning: nextMode === 'analysis',
+        terminationOverride: null,
+        gameSessionId: state.gameSessionId + 1,
+      };
+    }
+
+    case 'SET_MODE': {
+      if (action.mode === state.mode) {
+        return state;
+      }
+      return {
+        ...state,
+        mode: action.mode,
+        analysisRunning: action.mode === 'analysis',
+      };
+    }
+
+    case 'LOAD_POSITION': {
+      const nextMoves = action.uciMoves ? [...action.uciMoves] : [];
+      return {
+        ...state,
+        startFen: action.startFen,
+        moves: nextMoves,
+        viewPly: nextMoves.length,
+        terminationOverride: null,
+        gameSessionId: state.gameSessionId + 1,
+      };
+    }
+
+    case 'RESIGN':
+      return {
+        ...state,
+        terminationOverride: {
+          kind: 'resign',
+          winner: action.loser === 'w' ? 'b' : 'w',
+        },
+        analysisRunning: false,
+      };
+
+    case 'FLAG_TIMEOUT':
+      return {
+        ...state,
+        terminationOverride: {
+          kind: 'timeout',
+          winner: action.loser === 'w' ? 'b' : 'w',
+        },
+        analysisRunning: false,
+      };
+
+    case 'FLIP_BOARD':
+      return { ...state, flipped: !state.flipped };
+
+    case 'SET_THEME':
+      return state.themeId === action.themeId
+        ? state
+        : { ...state, themeId: action.themeId };
+
+    case 'SET_NOTATION':
+      return state.notation === action.notation
+        ? state
+        : { ...state, notation: action.notation };
+
+    case 'UPDATE_ENGINE_CONFIG': {
+      const merged: EngineConfig = { ...state.engineConfig, ...action.patch };
+      merged.customDepth = clampDepth(merged.customDepth);
+      merged.customMovetimeMs = clampMovetimeMs(merged.customMovetimeMs);
+      return { ...state, engineConfig: merged };
+    }
+
+    case 'UPDATE_TIME_CONTROL':
+      return { ...state, timeControl: action.timeControl };
+
+    case 'TOGGLE_ANALYSIS':
+      return { ...state, analysisRunning: !state.analysisRunning };
+
+    case 'SET_ANALYSIS_RUNNING':
+      return state.analysisRunning === action.running
+        ? state
+        : { ...state, analysisRunning: action.running };
+  }
+}
+
+export function resolveSideChoice(
+  choice: SideChoice,
+  randomFn: () => number = Math.random,
+): ColorCode {
+  if (choice === 'w' || choice === 'b') {
+    return choice;
+  }
+  return randomFn() < 0.5 ? 'w' : 'b';
+}
+
+export function parseUciSquares(
+  uci: string | undefined,
+): { from: number; to: number } | null {
+  if (!uci || uci.length < 4) {
+    return null;
+  }
+  const fromFile = uci.charCodeAt(0) - 97;
+  const fromRank = uci.charCodeAt(1) - 49;
+  const toFile = uci.charCodeAt(2) - 97;
+  const toRank = uci.charCodeAt(3) - 49;
+  if (
+    fromFile < 0 ||
+    fromFile > 7 ||
+    fromRank < 0 ||
+    fromRank > 7 ||
+    toFile < 0 ||
+    toFile > 7 ||
+    toRank < 0 ||
+    toRank > 7
+  ) {
+    return null;
+  }
+  return { from: fromRank * 8 + fromFile, to: toRank * 8 + toFile };
+}
+
+export function buildSearchLimits(
+  engineConfig: EngineConfig,
+  clockTimes: ClockTimes,
+  timeControl: TimeControlConfig,
+  engineColor: ColorCode,
+): SearchLimits {
+  const timed = timeControl.baseMs > 0;
+  const engineRemainingMs = engineColor === 'w' ? clockTimes.wMs : clockTimes.bMs;
+
+  const capToClock = (targetMs: number): number => {
+    if (!timed) {
+      return targetMs;
+    }
+    return Math.min(targetMs, Math.max(50, Math.floor(engineRemainingMs * 0.4)));
+  };
+
+  switch (engineConfig.strength) {
+    case 'custom':
+      if (engineConfig.customLimitMode === 'depth') {
+        return { maxDepth: clampDepth(engineConfig.customDepth) };
+      }
+      return { movetimeMs: capToClock(clampMovetimeMs(engineConfig.customMovetimeMs)) };
+
+    case 'fast':
+      return { movetimeMs: capToClock(250), maxDepth: 5 };
+
+    case 'medium':
+      return { movetimeMs: capToClock(800), maxDepth: 8 };
+
+    case 'strong':
+      if (timed) {
+        return {
+          wtimeMs: Math.max(50, Math.round(clockTimes.wMs)),
+          btimeMs: Math.max(50, Math.round(clockTimes.bMs)),
+          wincMs: timeControl.incMs,
+          bincMs: timeControl.incMs,
+        };
+      }
+      return { movetimeMs: 2000 };
+  }
+}

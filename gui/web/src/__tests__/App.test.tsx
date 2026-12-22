@@ -1,0 +1,396 @@
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { App } from '../App';
+import type {
+  EngineAdapter,
+  GameStatusDto,
+  PositionSnapshot,
+  SearchOptions,
+  SearchResult,
+} from '../engine';
+
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w - - 0 1';
+const MATE_FEN = '7k/6Q1/6K1/8/8/8/8/8 b - - 0 1';
+const STALEMATE_FEN = '7k/5Q2/6K1/8/8/8/8/8 b - - 0 1';
+const DRAW_FEN = '7k/8/6K1/8/8/8/8/8 w - - 0 1';
+
+function buildBaseBoard(): PositionSnapshot['board'] {
+  const board: PositionSnapshot['board'] = Array(64).fill(null);
+  board[3] = { color: 'w', piece: 'k' }; // d1
+  board[4] = { color: 'w', piece: 'q' }; // e1
+  board[11] = { color: 'w', piece: 'p' }; // d2
+  board[51] = { color: 'b', piece: 'p' }; // d7
+  board[59] = { color: 'b', piece: 'q' }; // d8
+  board[60] = { color: 'b', piece: 'k' }; // e8
+  return board;
+}
+
+const SAN_MAP: Record<string, string> = {
+  d2d3: 'd3',
+  d7d6: 'd6',
+  d3d4: 'd4',
+  d6d5: 'd5',
+  e7e6: 'e6',
+};
+
+function makeSnapshot(startFen: string, uciMoves: string[]): PositionSnapshot {
+  let status: GameStatusDto = { kind: 'ongoing' };
+  let sideToMove: 'w' | 'b' = startFen.includes(' b ') ? 'b' : 'w';
+  if (uciMoves.length % 2 === 1) {
+    sideToMove = sideToMove === 'w' ? 'b' : 'w';
+  }
+
+  if (startFen === MATE_FEN) {
+    status = { kind: 'checkmate', winner: 'w' };
+  } else if (startFen === STALEMATE_FEN) {
+    status = { kind: 'stalemate_loss', winner: 'w' };
+  } else if (startFen === DRAW_FEN) {
+    status = { kind: 'draw', reason: 'insufficient_material' };
+  }
+
+  const legalMoves: PositionSnapshot['legalMoves'] = [];
+  if (status.kind === 'ongoing') {
+    if (sideToMove === 'w') {
+      legalMoves.push({
+        uci: 'd2d3',
+        san: 'd3',
+        from: 11,
+        to: 19,
+        isCapture: false,
+        isPromo: false,
+        promoPiece: null,
+      });
+    } else {
+      legalMoves.push({
+        uci: 'd7d6',
+        san: 'd6',
+        from: 51,
+        to: 43,
+        isCapture: false,
+        isPromo: false,
+        promoPiece: null,
+      });
+    }
+  }
+
+  return {
+    fen: startFen,
+    board: buildBaseBoard(),
+    sideToMove,
+    inCheckSquare: startFen === MATE_FEN ? 63 : null,
+    status,
+    legalMoves,
+    historyUci: [...uciMoves],
+    historySan: uciMoves.map((m) => SAN_MAP[m] ?? m),
+    halfmoveClock: 0,
+    fullmoveNumber: 1,
+  };
+}
+
+function createMockAdapter(overrides: Partial<EngineAdapter> = {}) {
+  const startSearch = vi.fn(
+    (opts: SearchOptions): Promise<SearchResult | null> => {
+      if (opts.onInfo) {
+        opts.onInfo({
+          depth: 6,
+          seldepth: 9,
+          scoreCp: 45,
+          mateMoves: null,
+          nodes: 12000,
+          timeMs: 120,
+          nps: 100000,
+          hashfull: 1,
+          pvUci: ['d2d3', 'd7d6'],
+          pvSan: ['d3', 'd6'],
+        });
+      }
+      return Promise.resolve({
+        bestMoveUci: opts.uciMoves.length % 2 === 1 ? 'd7d6' : 'd2d3',
+        bestMoveSan: opts.uciMoves.length % 2 === 1 ? 'd6' : 'd3',
+        scoreCp: 45,
+        mateMoves: null,
+        depth: 6,
+        seldepth: 9,
+        nodes: 12000,
+        timeMs: 120,
+        pvUci: ['d2d3', 'd7d6'],
+        pvSan: ['d3', 'd6'],
+      });
+    },
+  );
+  const cancelSearch = vi.fn();
+  const clearHash = vi.fn();
+  const staticEval = vi.fn(() => 20);
+
+  const adapter: EngineAdapter = {
+    init: vi.fn().mockResolvedValue(undefined),
+    startposFen: () => START_FEN,
+    inspectPosition: (fen, moves) => {
+      if (fen === 'invalid') {
+        throw new Error('invalid FEN syntax');
+      }
+      return makeSnapshot(fen, moves);
+    },
+    parseMoveSequence: (fen, text) => ({
+      startFen: fen,
+      uciMoves: text
+        .trim()
+        .split(/\s+/)
+        .map((t) => (t === 'd3' ? 'd2d3' : t === 'd6' ? 'd7d6' : t)),
+      sanMoves: text
+        .trim()
+        .split(/\s+/)
+        .map((t) => (t === 'd2d3' ? 'd3' : t === 'd7d6' ? 'd6' : t)),
+    }),
+    staticEval,
+    startSearch,
+    cancelSearch,
+    clearHash,
+    dispose: vi.fn(),
+    ...overrides,
+  };
+
+  return { adapter, startSearch, cancelSearch, clearHash, staticEval };
+}
+
+describe('App (Phase G3)', () => {
+  it('hides EvalBar and AnalysisPanel outside Analysis Mode and shows them in Analysis Mode', async () => {
+    const { adapter } = createMockAdapter();
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    // Play vs Vanguard default -> no eval bar or analysis panel.
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Engine analysis')).not.toBeInTheDocument();
+
+    // Switch to Analysis mode -> eval bar & analysis panel appear.
+    fireEvent.click(screen.getByRole('button', { name: /Play vs Vanguard/i }).parentElement!.querySelectorAll('button')[2]);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Engine analysis')).toBeInTheDocument();
+      expect(screen.getAllByRole('meter').length).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.getByText('d3 d6')).toBeInTheDocument();
+  });
+
+  it('auto-replies in Play vs Vanguard and supports SAN/UCI notation toggle & keyboard shortcuts', async () => {
+    const { adapter, startSearch } = createMockAdapter();
+    const { container } = render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    // Human plays d2d3.
+    fireEvent.pointerDown(container.querySelector('[data-square="d2"]')!, { button: 0, pointerId: 1 });
+    fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, { button: 0, pointerId: 2 });
+
+    // Engine replies d7d6.
+    const moveHistory = screen.getByLabelText('Move history');
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalled();
+      expect(within(moveHistory).getByRole('button', { name: 'd3' })).toBeInTheDocument();
+      expect(within(moveHistory).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+    });
+
+    // Toggle to UCI notation.
+    fireEvent.click(within(moveHistory).getByRole('button', { name: 'uci' }));
+    expect(within(moveHistory).getByRole('button', { name: 'd2d3' })).toBeInTheDocument();
+    expect(within(moveHistory).getByRole('button', { name: 'd7d6' })).toBeInTheDocument();
+
+    // Keyboard flip ('f') reverses board orientation.
+    expect(container.querySelectorAll('[data-square]')[0].getAttribute('data-square')).toBe('a8');
+    fireEvent.keyDown(window, { key: 'f' });
+    expect(container.querySelectorAll('[data-square]')[0].getAttribute('data-square')).toBe('h1');
+
+    // ArrowLeft steps back to ply 1.
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(within(moveHistory).getByRole('button', { name: 'd2d3' })).toHaveAttribute('aria-current', 'step');
+  });
+
+  it('shows distinct Checkmate, Stalemate (Loss), and Draw banners when loading FENs', async () => {
+    const { adapter } = createMockAdapter();
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Load FEN input')).toBeInTheDocument();
+    });
+
+    const fenInput = screen.getByLabelText('Load FEN input');
+    const loadBtn = screen.getByRole('button', { name: 'Load' });
+
+    // Invalid FEN displays alert without crashing.
+    fireEvent.change(fenInput, { target: { value: 'invalid' } });
+    fireEvent.click(loadBtn);
+    expect(screen.getByRole('alert')).toHaveTextContent(/invalid FEN/i);
+
+    // Checkmate
+    fireEvent.change(fenInput, { target: { value: MATE_FEN } });
+    fireEvent.click(loadBtn);
+    expect(screen.getByRole('status')).toHaveAttribute('data-banner-kind', 'checkmate');
+
+    // Stalemate (Loss)
+    fireEvent.change(fenInput, { target: { value: STALEMATE_FEN } });
+    fireEvent.click(loadBtn);
+    const staleBanner = screen.getByRole('status');
+    expect(staleBanner).toHaveAttribute('data-banner-kind', 'stalemate_loss');
+    expect(staleBanner).toHaveTextContent(/Stalemate \(Loss\)/i);
+
+    // Draw
+    fireEvent.change(fenInput, { target: { value: DRAW_FEN } });
+    fireEvent.click(loadBtn);
+    expect(screen.getByRole('status')).toHaveAttribute('data-banner-kind', 'draw');
+  });
+
+  it('opens and closes Rules modal with Escape and suppresses Space shortcut inside inputs', async () => {
+    const { adapter } = createMockAdapter();
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Rules' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rules' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent(/Vanguard Rules Summary/i);
+    expect(screen.getByRole('dialog')).toHaveTextContent(/both checkmate and stalemate/i);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Switch to Analysis mode and verify Space inside input does NOT toggle pause.
+    fireEvent.click(screen.getByRole('button', { name: /Play vs Vanguard/i }).parentElement!.querySelectorAll('button')[2]);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+    });
+
+    const fenInput = screen.getByLabelText('Load FEN input');
+    fireEvent.keyDown(fenInput, { key: ' ' });
+    expect(screen.getByRole('button', { name: 'Pause' })).toBeInTheDocument();
+
+    // Space outside inputs toggles Pause -> Analyze.
+    fireEvent.keyDown(document.body, { key: ' ' });
+    expect(screen.getByRole('button', { name: 'Analyze' })).toBeInTheDocument();
+  });
+
+  it('restarts engine search on reload of same FEN in Analysis and identical New Game as Black at ply 0', async () => {
+    const startSearch = vi.fn(() => new Promise<SearchResult | null>(() => {}));
+    const { adapter } = createMockAdapter({ startSearch });
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    // Analysis mode at startpos triggers search #1.
+    fireEvent.click(
+      screen.getByRole('button', { name: /Play vs Vanguard/i }).parentElement!.querySelectorAll('button')[2],
+    );
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalledTimes(1);
+    });
+
+    // Reloading the exact same start FEN bumps gameSessionId and triggers search #2.
+    const fenInput = screen.getByLabelText('Load FEN input');
+    fireEvent.change(fenInput, { target: { value: START_FEN } });
+    fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalledTimes(2);
+    });
+
+    // New Game as Black in play_ai at ply 0 triggers search #3.
+    fireEvent.click(screen.getAllByRole('button', { name: 'New Game' })[0]);
+    let dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'vs Vanguard' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Black' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start Game' }));
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalledTimes(3);
+    });
+
+    // Repeating New Game with identical settings at ply 0 triggers search #4.
+    fireEvent.click(screen.getAllByRole('button', { name: 'New Game' })[0]);
+    dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start Game' }));
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  it('ignores stale in-flight engine reply after scrubbing away from the live ply', async () => {
+    let resolveSearch: ((res: SearchResult | null) => void) | null = null;
+    const startSearch = vi.fn(
+      () =>
+        new Promise<SearchResult | null>((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+    const { adapter, cancelSearch } = createMockAdapter({ startSearch });
+    const { container } = render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    // Human plays d2d3 -> starts pending engine search for Black.
+    fireEvent.pointerDown(container.querySelector('[data-square="d2"]')!, { button: 0, pointerId: 1 });
+    fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, { button: 0, pointerId: 2 });
+
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalledTimes(1);
+      expect(resolveSearch).not.toBeNull();
+    });
+
+    // Scrub back to ply 0 -> cancels search synchronously.
+    const cancelCallsBefore = cancelSearch.mock.calls.length;
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
+    expect(cancelSearch.mock.calls.length).toBeGreaterThan(cancelCallsBefore);
+
+    // Late resolution of the stale search must not append d6 or truncate d3.
+    await act(async () => {
+      resolveSearch!({
+        bestMoveUci: 'd7d6',
+        bestMoveSan: 'd6',
+        scoreCp: 10,
+        mateMoves: null,
+        depth: 4,
+        seldepth: 6,
+        nodes: 500,
+        timeMs: 20,
+        pvUci: ['d7d6'],
+        pvSan: ['d6'],
+      });
+      await Promise.resolve();
+    });
+
+    const moveHistory = screen.getByLabelText('Move history');
+    expect(within(moveHistory).getByRole('button', { name: 'd3' })).toBeInTheDocument();
+    expect(within(moveHistory).queryByRole('button', { name: 'd6' })).not.toBeInTheDocument();
+  });
+
+  it('falls back safely instead of producing NaN when NewGameModal custom clock inputs are cleared', async () => {
+    const { adapter } = createMockAdapter();
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'New Game' })[0]);
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pass & Play' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Custom' }));
+
+    const numberInputs = within(dialog).getAllByRole('spinbutton');
+    fireEvent.change(numberInputs[0], { target: { value: '' } });
+    fireEvent.change(numberInputs[1], { target: { value: '' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start Game' }));
+
+    // Empty inputs coerce via Number('') -> 0, clamped to 1 min (1:00) and +0s (never NaN).
+    expect(screen.getByLabelText(/White clock/i)).toHaveTextContent(/^\d+:\d{2}$/);
+    expect(screen.getByLabelText(/Black clock/i)).toHaveTextContent(/^\d+:\d{2}$/);
+    expect(document.body.textContent).not.toContain('NaN');
+  });
+});

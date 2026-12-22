@@ -1,0 +1,145 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildSearchLimits,
+  createInitialGameState,
+  gameReducer,
+  parseUciSquares,
+  resolveSideChoice,
+} from '../gameReducer';
+import { TIME_CONTROL_PRESETS } from '../gameTypes';
+
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w - - 0 1';
+
+describe('gameReducer', () => {
+  it('appends moves, navigates history, and forks tail when playing from earlier ply', () => {
+    let state = createInitialGameState(START_FEN);
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd2d3' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd7d6' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'e2e3' });
+    expect(state.moves).toEqual(['d2d3', 'd7d6', 'e2e3']);
+    expect(state.viewPly).toBe(3);
+
+    state = gameReducer(state, { type: 'STEP_PLY', delta: -1 });
+    expect(state.viewPly).toBe(2);
+    state = gameReducer(state, { type: 'JUMP_START' });
+    expect(state.viewPly).toBe(0);
+    state = gameReducer(state, { type: 'JUMP_TO_PLY', ply: 1 });
+    expect(state.viewPly).toBe(1);
+    state = gameReducer(state, { type: 'JUMP_END' });
+    expect(state.viewPly).toBe(3);
+
+    // Fork from ply 1 replaces tail.
+    state = gameReducer(state, { type: 'JUMP_TO_PLY', ply: 1 });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'e7e6' });
+    expect(state.moves).toEqual(['d2d3', 'e7e6']);
+    expect(state.viewPly).toBe(2);
+  });
+
+  it('undoes 2 plies when it is human turn in play_ai and 1 ply in pass_and_play', () => {
+    let aiState = createInitialGameState(START_FEN);
+    aiState = gameReducer(aiState, { type: 'PLAY_MOVE', uci: 'd2d3' });
+    aiState = gameReducer(aiState, { type: 'PLAY_MOVE', uci: 'd7d6' });
+    // Now White (human) to move at ply 2 -> undo drops both engine and human move.
+    aiState = gameReducer(aiState, { type: 'UNDO' });
+    expect(aiState.moves).toEqual([]);
+    expect(aiState.viewPly).toBe(0);
+
+    // If only 1 ply played (Black engine turn), undo drops 1 ply back to human.
+    aiState = gameReducer(aiState, { type: 'PLAY_MOVE', uci: 'd2d3' });
+    aiState = gameReducer(aiState, { type: 'UNDO' });
+    expect(aiState.moves).toEqual([]);
+    expect(aiState.viewPly).toBe(0);
+
+    // Pass-and-Play drops 1 ply.
+    let localState = gameReducer(createInitialGameState(START_FEN), {
+      type: 'SET_MODE',
+      mode: 'pass_and_play',
+    });
+    localState = gameReducer(localState, { type: 'PLAY_MOVE', uci: 'd2d3' });
+    localState = gameReducer(localState, { type: 'PLAY_MOVE', uci: 'd7d6' });
+    localState = gameReducer(localState, { type: 'UNDO' });
+    expect(localState.moves).toEqual(['d2d3']);
+    expect(localState.viewPly).toBe(1);
+  });
+
+  it('handles RESIGN, FLAG_TIMEOUT, LOAD_POSITION, and NEW_GAME session resets', () => {
+    let state = createInitialGameState(START_FEN);
+    state = gameReducer(state, { type: 'RESIGN', loser: 'w' });
+    expect(state.terminationOverride).toEqual({ kind: 'resign', winner: 'b' });
+
+    state = gameReducer(state, { type: 'FLAG_TIMEOUT', loser: 'b' });
+    expect(state.terminationOverride).toEqual({ kind: 'timeout', winner: 'w' });
+
+    const prevSession = state.gameSessionId;
+    state = gameReducer(state, {
+      type: 'LOAD_POSITION',
+      startFen: START_FEN,
+      uciMoves: ['d2d3'],
+    });
+    expect(state.terminationOverride).toBeNull();
+    expect(state.moves).toEqual(['d2d3']);
+    expect(state.viewPly).toBe(1);
+    expect(state.gameSessionId).toBe(prevSession + 1);
+
+    state = gameReducer(state, {
+      type: 'NEW_GAME',
+      mode: 'play_ai',
+      sideChoice: 'b',
+      resolvedHumanColor: 'b',
+      timeControl: TIME_CONTROL_PRESETS['3+2'],
+    });
+    expect(state.moves).toEqual([]);
+    expect(state.flipped).toBe(true);
+    expect(state.timeControl.preset).toBe('3+2');
+    expect(state.gameSessionId).toBe(prevSession + 2);
+  });
+
+  it('builds search limits for presets, strong timed games, and custom overrides', () => {
+    const baseCfg = createInitialGameState(START_FEN).engineConfig;
+    const clocks = { wMs: 180_000, bMs: 180_000 };
+
+    expect(
+      buildSearchLimits(
+        { ...baseCfg, strength: 'fast' },
+        clocks,
+        TIME_CONTROL_PRESETS.unlimited,
+        'b',
+      ),
+    ).toEqual({ movetimeMs: 250, maxDepth: 5 });
+
+    expect(
+      buildSearchLimits(
+        { ...baseCfg, strength: 'strong' },
+        clocks,
+        TIME_CONTROL_PRESETS['3+2'],
+        'b',
+      ),
+    ).toEqual({ wtimeMs: 180_000, btimeMs: 180_000, wincMs: 2000, bincMs: 2000 });
+
+    expect(
+      buildSearchLimits(
+        { ...baseCfg, strength: 'custom', customLimitMode: 'depth', customDepth: 99 },
+        clocks,
+        TIME_CONTROL_PRESETS.unlimited,
+        'b',
+      ),
+    ).toEqual({ maxDepth: 16 });
+
+    expect(resolveSideChoice('random', () => 0.1)).toBe('w');
+    expect(resolveSideChoice('random', () => 0.9)).toBe('b');
+
+    expect(parseUciSquares('d2d3')).toEqual({ from: 11, to: 19 });
+    expect(parseUciSquares('a1h8')).toEqual({ from: 0, to: 63 });
+    expect(parseUciSquares('i1a1')).toBeNull();
+    expect(parseUciSquares('a9a1')).toBeNull();
+  });
+
+  it('preserves terminationOverride when switching to and from analysis mode', () => {
+    let state = createInitialGameState(START_FEN);
+    state = gameReducer(state, { type: 'RESIGN', loser: 'w' });
+    state = gameReducer(state, { type: 'SET_MODE', mode: 'analysis' });
+    expect(state.terminationOverride).toEqual({ kind: 'resign', winner: 'b' });
+    state = gameReducer(state, { type: 'SET_MODE', mode: 'play_ai' });
+    expect(state.terminationOverride).toEqual({ kind: 'resign', winner: 'b' });
+  });
+});
