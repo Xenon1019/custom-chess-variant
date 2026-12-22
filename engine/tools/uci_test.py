@@ -100,6 +100,7 @@ def main():
         client.send("go depth 3")
         lines = client.read_until("bestmove ")
         assert any(l.startswith("info depth 3 ") for l in lines), lines
+        assert not any(" multipv " in l for l in lines if l.startswith("info ")), lines
         assert lines[-1].startswith("bestmove ") and lines[-1] != "bestmove 0000", lines
         print("OK startpos Kd1/Qe1 + go depth 3")
 
@@ -180,7 +181,11 @@ def main():
         pv1_first = d3_mpv[0].split(" pv ", 1)[1].split()[0]
         assert mpv_lines[-1] == f"bestmove {pv1_first}", mpv_lines
         client.send("setoption name MultiPV value 1")
-        print("OK MultiPV (3 lines + validation)")
+        client.send("go depth 2")
+        reset_lines = client.read_until("bestmove ")
+        assert any(l.startswith("info depth 2 ") for l in reset_lines), reset_lines
+        assert not any(" multipv " in l for l in reset_lines if l.startswith("info ")), reset_lines
+        print("OK MultiPV (3 lines + reset + validation)")
 
         # 7. Async go infinite + isready + stop
         client.send("setoption name MoveNotation value UCI")

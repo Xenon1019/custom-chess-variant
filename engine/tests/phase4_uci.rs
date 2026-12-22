@@ -195,6 +195,18 @@ fn uci_go_infinite_waits_for_stop_on_trivial_endgame() {
 
 #[test]
 fn uci_multipv_across_notation_modes_and_validation() {
+    let default_lines = run_session(&["position startpos", "go depth 3", "quit"]);
+    let default_info: Vec<&str> = default_lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.starts_with("info depth "))
+        .collect();
+    assert!(!default_info.is_empty());
+    assert!(
+        default_info.iter().all(|l| !l.contains(" multipv ")),
+        "default MultiPV=1 must omit multipv tag: {default_info:?}"
+    );
+
     let promo_fen = "7k/P3P1pp/8/6K1/4b3/8/8/8 w - - 0 1";
     for notation in ["UCI", "SAN", "Both"] {
         let lines = run_session(&[
@@ -240,4 +252,22 @@ fn uci_multipv_across_notation_modes_and_validation() {
             assert!(pv_san_count >= 3, "expected paired pv_san lines");
         }
     }
+
+    let reset_lines = run_session(&[
+        "setoption name MultiPV value 3",
+        "setoption name MultiPV value 1",
+        "position startpos",
+        "go depth 3",
+        "quit",
+    ]);
+    let reset_info: Vec<&str> = reset_lines
+        .iter()
+        .map(String::as_str)
+        .filter(|l| l.starts_with("info depth "))
+        .collect();
+    assert!(!reset_info.is_empty());
+    assert!(
+        reset_info.iter().all(|l| !l.contains(" multipv ")),
+        "reset MultiPV=1 must omit multipv tag: {reset_info:?}"
+    );
 }

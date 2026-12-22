@@ -368,11 +368,12 @@ impl<W: Write + Send + 'static> UciEngine<W> {
         let stop_flag = Arc::clone(&self.stop_flag);
         let pos = self.pos.clone();
         let notation = self.notation;
+        let show_multipv = self.multi_pv > 1;
         let out = Arc::clone(&self.out);
 
         let handle = thread::spawn(move || {
             let result = searcher.search_with_callback(&pos, &limits, |info| {
-                emit_info(&out, &pos, info, notation);
+                emit_info(&out, &pos, info, notation, show_multipv);
             });
             // In UCI infinite mode, never emit bestmove before receiving `stop`.
             if limits.infinite {
@@ -459,19 +460,33 @@ fn emit_info<W: Write>(
     root_pos: &Position,
     info: &SearchInfo,
     notation: MoveNotation,
+    show_multipv: bool,
 ) {
     let score = format_score(info.score);
-    let prefix = format!(
-        "info depth {} seldepth {} multipv {} score {} nodes {} nps {} hashfull {} time {}",
-        info.depth,
-        info.seldepth,
-        info.multipv,
-        score,
-        info.nodes,
-        info.nps,
-        info.hashfull,
-        info.time_ms
-    );
+    let prefix = if show_multipv {
+        format!(
+            "info depth {} seldepth {} multipv {} score {} nodes {} nps {} hashfull {} time {}",
+            info.depth,
+            info.seldepth,
+            info.multipv,
+            score,
+            info.nodes,
+            info.nps,
+            info.hashfull,
+            info.time_ms
+        )
+    } else {
+        format!(
+            "info depth {} seldepth {} score {} nodes {} nps {} hashfull {} time {}",
+            info.depth,
+            info.seldepth,
+            score,
+            info.nodes,
+            info.nps,
+            info.hashfull,
+            info.time_ms
+        )
+    };
 
     match notation {
         MoveNotation::Uci => {
