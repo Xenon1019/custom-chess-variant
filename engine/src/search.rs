@@ -35,6 +35,16 @@ const NMP_MIN_DEPTH: u32 = 3;
 const LMR_MIN_DEPTH: u32 = 3;
 const LMR_MIN_MOVE_INDEX: u32 = 4;
 const QSEARCH_DELTA_MARGIN: i32 = 200;
+const SEE_KING_VALUE: i32 = 20_000;
+const MVV_LVA_KING_ATTACKER: i32 = 1_000;
+
+#[inline]
+const fn see_piece_value(piece: Piece) -> i32 {
+    match piece {
+        Piece::King => SEE_KING_VALUE,
+        _ => eval::piece_value_mg(piece),
+    }
+}
 
 fn lmr_table() -> &'static [[u32; 64]; 64] {
     static TABLE: OnceLock<[[u32; 64]; 64]> = OnceLock::new();
@@ -79,7 +89,7 @@ pub fn see(pos: &Position, mv: Move) -> i32 {
 
     let victim_value = if mv.is_capture() {
         pos.piece_at(target)
-            .map(|(_, p)| eval::piece_value_mg(p))
+            .map(|(_, p)| see_piece_value(p))
             .unwrap_or(0)
     } else {
         0
@@ -90,7 +100,7 @@ pub fn see(pos: &Position, mv: Move) -> i32 {
     gain[0] = victim_value;
     let mut active_piece = moved_piece;
     if let Some(promo) = mv.promotion_piece() {
-        gain[0] += eval::piece_value_mg(promo) - eval::piece_value_mg(Piece::Pawn);
+        gain[0] += see_piece_value(promo) - see_piece_value(Piece::Pawn);
         active_piece = promo;
     }
 
@@ -111,7 +121,7 @@ pub fn see(pos: &Position, mv: Move) -> i32 {
         };
 
         depth += 1;
-        gain[depth] = eval::piece_value_mg(active_piece) - gain[depth - 1];
+        gain[depth] = see_piece_value(active_piece) - gain[depth - 1];
         if (-gain[depth - 1]).max(gain[depth]) < 0 {
             break;
         }
@@ -199,15 +209,36 @@ pub struct SearchResult {
     pub pv: Vec<Move>,
 }
 
+fn boxed_history() -> Box<[[[i32; 64]; 64]; 2]> {
+    vec![[[0i32; 64]; 64]; 2]
+        .into_boxed_slice()
+        .try_into()
+        .expect("history box length matches 2")
+}
+
+fn boxed_pv_table() -> Box<[[Move; MAX_PLY]; MAX_PLY]> {
+    vec![[Move::NONE; MAX_PLY]; MAX_PLY]
+        .into_boxed_slice()
+        .try_into()
+        .expect("pv_table box length matches MAX_PLY")
+}
+
+fn boxed_acc_stack() -> Box<[Accumulator; MAX_PLY + 2]> {
+    vec![Accumulator::default(); MAX_PLY + 2]
+        .into_boxed_slice()
+        .try_into()
+        .expect("acc_stack box length matches MAX_PLY + 2")
+}
+
 pub struct Searcher {
     tt: TranspositionTable,
     killers: [[Move; 2]; MAX_PLY],
-    history: [[[i32; 64]; 64]; 2],
+    history: Box<[[[i32; 64]; 64]; 2]>,
     stop_flag: Arc<AtomicBool>,
     nodes: u64,
     seldepth: u32,
     aborted: bool,
-    pv_table: [[Move; MAX_PLY]; MAX_PLY],
+    pv_table: Box<[[Move; MAX_PLY]; MAX_PLY]>,
     pv_len: [usize; MAX_PLY],
     eval_mode: EvalMode,
     nnue_net: &'static NnueNet,
@@ -223,16 +254,16 @@ impl Searcher {
         Self {
             tt: TranspositionTable::new_mb(hash_mb),
             killers: [[Move::NONE; 2]; MAX_PLY],
-            history: [[[0; 64]; 64]; 2],
+            history: boxed_history(),
             stop_flag,
             nodes: 0,
             seldepth: 0,
             aborted: false,
-            pv_table: [[Move::NONE; MAX_PLY]; MAX_PLY],
+            pv_table: boxed_pv_table(),
             pv_len: [0; MAX_PLY],
             eval_mode: EvalMode::default(),
             nnue_net: nnue::default_net(),
-            acc_stack: Box::new([Accumulator::default(); MAX_PLY + 2]),
+            acc_stack: boxed_acc_stack(),
         }
     }
 
@@ -257,7 +288,11 @@ impl Searcher {
     pub fn clear(&mut self) {
         self.tt.clear();
         self.killers = [[Move::NONE; 2]; MAX_PLY];
-        self.history = [[[0; 64]; 64]; 2];
+        for side in self.history.iter_mut() {
+            for from in side.iter_mut() {
+                from.fill(0);
+            }
+        }
     }
 
     pub fn resize_hash_mb(&mut self, mb: usize) {
@@ -283,9 +318,9 @@ impl Searcher {
         self.aborted = false;
         self.pv_len = [0; MAX_PLY];
         // Age history scores so ordering stays responsive across moves in a game.
-        for side in &mut self.history {
-            for from in side {
-                for entry in from {
+        for side in self.history.iter_mut() {
+            for from in side.iter_mut() {
+                for entry in from.iter_mut() {
                     *entry /= 2;
                 }
             }
@@ -525,12 +560,19 @@ impl Searcher {
             !is_pv && !in_check && beta.abs() < MATE_THRESHOLD && pos.non_pawn_piece_count(us) >= 2;
         if can_prune {
             let static_eval = self.eval_node(pos, ply_idx);
+            let try_rfp =
+                depth <= RFP_MAX_DEPTH && static_eval - RFP_MARGIN_PER_DEPTH * depth as i32 >= beta;
+            let try_nmp = allow_null && depth >= NMP_MIN_DEPTH && static_eval >= beta;
 
-            if depth <= RFP_MAX_DEPTH && static_eval - RFP_MARGIN_PER_DEPTH * depth as i32 >= beta {
-                return static_eval;
-            }
+            if try_rfp || try_nmp {
+                // In Vanguard stalemate is a loss, so verify a legal move exists before pruning.
+                if !movegen::has_legal_moves(pos) {
+                    return -MATE_SCORE + ply as i32;
+                }
+                if try_rfp {
+                    return static_eval;
+                }
 
-            if allow_null && depth >= NMP_MIN_DEPTH && static_eval >= beta {
                 let reduction = 2 + u32::from(depth >= 6);
                 let next_depth = depth.saturating_sub(1 + reduction);
                 let null_undo = pos.make_null_move();
@@ -913,7 +955,10 @@ fn score_tactical_move(pos: &Position, mv: Move) -> i32 {
             .unwrap_or(0);
         let attacker = pos
             .piece_at(mv.from())
-            .map(|(_, p)| eval::piece_value_mg(p))
+            .map(|(_, p)| match p {
+                Piece::King => MVV_LVA_KING_ATTACKER,
+                _ => eval::piece_value_mg(p),
+            })
             .unwrap_or(0);
         score += victim * 16 - attacker;
     }
@@ -938,4 +983,39 @@ fn pick_best_move(moves: &mut [Move], scores: &mut [i32], start: usize, len: usi
         scores.swap(start, best);
     }
     moves[start]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negamax_rfp_and_nmp_do_not_prune_stalemated_non_pv_node() {
+        // Black is stalemated with 3 non-pawn pieces (Bf8, Ng8, Nh7) and +885 cp material.
+        // Depths 1..=3 exercise RFP; depth 4 (above RFP_MAX_DEPTH) exercises NMP.
+        let mut pos = Position::from_fen("5bnk/4p1pn/4P1Pp/7P/8/8/8/K7 b - - 0 1").unwrap();
+        assert_eq!(pos.non_pawn_piece_count(Color::Black), 3);
+
+        for mode in [EvalMode::Nnue, EvalMode::Hce] {
+            for depth in 1..=4 {
+                let mut searcher = Searcher::new(1);
+                searcher.set_eval_mode(mode);
+                if mode == EvalMode::Nnue {
+                    searcher.acc_stack[1] = Accumulator::refresh(searcher.nnue_net, &pos);
+                }
+                let tm = TimeManager::new(
+                    &SearchLimits::default(),
+                    pos.side_to_move(),
+                    searcher.stop_flag(),
+                );
+                let beta = 100;
+                let score = searcher.negamax(&mut pos, depth, 1, beta - 1, beta, false, true, &tm);
+                assert_eq!(
+                    score,
+                    -MATE_SCORE + 1,
+                    "mode={mode:?}, depth={depth} falsely pruned stalemated node (got {score})"
+                );
+            }
+        }
+    }
 }

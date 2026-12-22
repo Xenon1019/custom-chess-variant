@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 use vanguard::nnue::{default_net, Accumulator, NnueNet, EXPECTED_FILE_LEN};
 use vanguard::search::see;
 use vanguard::{
-    evaluate, evaluate_hce, EvalMode, GameStatus, Position, SearchLimits, Searcher, UciEngine,
-    MATE_THRESHOLD,
+    evaluate, evaluate_hce, Color, EvalMode, GameStatus, Move, Position, SearchLimits, Searcher,
+    Square, UciEngine, MATE_THRESHOLD,
 };
 
 #[derive(Clone)]
@@ -220,4 +220,162 @@ fn uci_use_nnue_option_toggle() {
     let raw = String::from_utf8(data.lock().unwrap().clone()).unwrap();
     assert!(raw.lines().any(|l| l == "option name UseNNUE type check default true"));
     assert_eq!(raw.lines().filter(|l| l.starts_with("bestmove ")).count(), 2);
+}
+
+#[test]
+fn see_king_defender_attacker_and_qsearch_not_pruned() {
+    // 1. Supported capture onto a King-defended square must be winning (+95), not negative.
+    let supported = Position::from_fen("8/8/3k4/4p3/8/8/4Q3/K3R3 w - - 0 1").unwrap();
+    let mv = supported.parse_uci_move("e2e5").unwrap();
+    assert_eq!(see(&supported, mv), 95);
+
+    // Supported capture by higher-value attacker onto King-defended square:
+    // After 1. Rxe5, Black's Qe7xe5 (supported by Re8, against White Kf5) has SEE = +500.
+    // Under the King=>0 bug, SEE(e7e5) = -420.
+    let qsearch_pos = Position::from_fen("4r2k/4q3/8/4pK2/4R3/8/8/1Q6 w - - 0 1").unwrap();
+    assert!(!qsearch_pos.is_in_check(Color::White));
+    let mut after_rxe5 = qsearch_pos.clone();
+    let rxe5 = after_rxe5.parse_uci_move("e4e5").unwrap();
+    after_rxe5.make_move(rxe5);
+    let qxe5 = after_rxe5.parse_uci_move("e7e5").unwrap();
+    assert_eq!(see(&after_rxe5, qxe5), 500);
+
+    // 2. Unsupported capture onto a King-defended square must be losing SEE.
+    let unsupported = Position::from_fen("8/8/3k4/4p3/8/8/4Q3/K7 w - - 0 1").unwrap();
+    let u_mv = unsupported.parse_uci_move("e2e5").unwrap();
+    assert!(see(&unsupported, u_mv) < 0);
+
+    // 3. King captures undefended pawn -> +95.
+    let k_free = Position::from_fen("k7/8/8/4p3/4K3/8/8/8 w - - 0 1").unwrap();
+    let k_mv = k_free.parse_uci_move("e4e5").unwrap();
+    assert_eq!(see(&k_free, k_mv), 95);
+
+    // 4. King captures defended pawn (pseudo-legal move passed directly to SEE) -> strongly negative.
+    let k_def = Position::from_fen("k3r3/8/8/4p3/4K3/8/8/8 w - - 0 1").unwrap();
+    let illegal_k_mv = Move::new_capture(
+        Square::from_algebraic("e4").unwrap(),
+        Square::from_algebraic("e5").unwrap(),
+    );
+    assert!(see(&k_def, illegal_k_mv) < -10_000);
+}
+
+#[test]
+fn qsearch_does_not_prune_king_defended_supported_capture() {
+    // White is not in check so depth=1 enters qsearch at ply=1 after 1. Rxe5.
+    // Under the King=>0 bug, Black's supported Qe7xe5 has SEE=-420 and is pruned in qsearch,
+    // causing depth=1 to blunder e4e5.
+    let qsearch_pos = Position::from_fen("4r2k/4q3/8/4pK2/4R3/8/8/1Q6 w - - 0 1").unwrap();
+    assert!(!qsearch_pos.is_in_check(Color::White));
+
+    for mode in [EvalMode::Nnue, EvalMode::Hce] {
+        let mut s = Searcher::new(16);
+        s.set_eval_mode(mode);
+        let res = s.search(
+            &qsearch_pos,
+            &SearchLimits {
+                max_depth: Some(1),
+                ..Default::default()
+            },
+        );
+        assert_ne!(
+            res.best_move.unwrap().to_uci(),
+            "e4e5",
+            "mode={mode:?} blundered Rxe5 into supported Qxe5 at depth=1 (score={})",
+            res.score
+        );
+    }
+}
+
+#[test]
+fn stalemate_loss_guard_with_non_pawn_pieces() {
+    // Direct stalemated cage: Black has 3 non-pawn pieces (Bf8, Ng8, Nh7) and +885 cp material.
+    let stalemated =
+        Position::from_fen("5bnk/4p1pn/4P1Pp/7P/8/8/8/K7 b - - 0 1").unwrap();
+    assert_eq!(
+        stalemated.game_status(),
+        GameStatus::Stalemate {
+            winner: Color::White
+        }
+    );
+    assert_eq!(stalemated.non_pawn_piece_count(Color::Black), 3);
+
+    // Material-sacrifice stalemate-in-2 (equal B+2N): 1. d5b3 forces Vanguard mandatory capture
+    // 1... a4xb3 (leaving Black +335 cp ahead), then 2. Kb1 stalemates Black's 3 non-pawn pieces
+    // at ply=3 in a non-PV negamax node where RFP/NMP would fire without the legality guard.
+    let s2_sac = Position::from_fen("5bnk/4p1pn/4P1Pp/3B3P/p7/8/1P6/K5NN w - - 0 1").unwrap();
+    let mut check_line = s2_sac.clone();
+    let bb3 = check_line.parse_uci_move("d5b3").unwrap();
+    check_line.make_move(bb3);
+    let black_replies: Vec<String> = check_line
+        .legal_moves()
+        .iter()
+        .map(|m| m.to_uci())
+        .collect();
+    assert_eq!(black_replies, vec!["a4b3"]);
+    let axb3 = check_line.parse_uci_move("a4b3").unwrap();
+    check_line.make_move(axb3);
+    let kb1 = check_line.parse_uci_move("a1b1").unwrap();
+    check_line.make_move(kb1);
+    assert_eq!(
+        check_line.game_status(),
+        GameStatus::Stalemate {
+            winner: Color::White
+        }
+    );
+    assert_eq!(check_line.non_pawn_piece_count(Color::Black), 3);
+
+    for mode in [EvalMode::Nnue, EvalMode::Hce] {
+        let mut s = Searcher::new(16);
+        s.set_eval_mode(mode);
+
+        let res = s.search(
+            &stalemated,
+            &SearchLimits {
+                max_depth: Some(4),
+                ..Default::default()
+            },
+        );
+        assert_eq!(res.best_move, None, "mode={mode:?}");
+        assert!(res.score <= -MATE_THRESHOLD, "mode={mode:?}");
+
+        // Stalemate-in-1 (White to move): e5e6 traps Black's 3 non-pawn pieces.
+        let s1 = Position::from_fen("5bnk/4p1pn/6Pp/4P2P/8/8/8/RK6 w - - 0 1").unwrap();
+        let res_s1 = s.search(
+            &s1,
+            &SearchLimits {
+                max_depth: Some(4),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            res_s1.best_move.unwrap().to_uci(),
+            "e5e6",
+            "mode={mode:?}"
+        );
+        assert!(res_s1.score >= MATE_THRESHOLD, "mode={mode:?}");
+
+        // Material-sacrifice stalemate-in-2 (White to move): must find forced stalemate-in-2 at depth=4.
+        let res_s2 = s.search(
+            &s2_sac,
+            &SearchLimits {
+                max_depth: Some(4),
+                ..Default::default()
+            },
+        );
+        assert!(
+            res_s2.score >= MATE_THRESHOLD,
+            "mode={mode:?}, best={}, score={}",
+            res_s2.best_move.map(|m| m.to_uci()).unwrap_or_default(),
+            res_s2.score
+        );
+    }
+}
+
+#[test]
+fn searcher_struct_is_heap_boxed_and_small() {
+    assert!(
+        std::mem::size_of::<Searcher>() <= 4096,
+        "Searcher size was {} bytes",
+        std::mem::size_of::<Searcher>()
+    );
 }
