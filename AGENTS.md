@@ -21,3 +21,4 @@ Single source of truth for variant rules and engineering invariants. Reference t
 - Run `cargo test` after every significant change. Never claim placeholders are complete.
 - **Run benchmarks (`cargo run --release --example bench`) after every major performance-relevant change** (`attacks`, `board`, `movegen`, `eval`, `search`, `tt`); compare against [BENCHMARKS.md](BENCHMARKS.md) and update the baseline when kept.
 - **Minimize token usage**: keep docs, responses, and subagent context concise; avoid duplicating content across files.
+- **GUI rules**: Read [gui/AGENTS.md](gui/AGENTS.md) before editing `gui/wasm/` or `gui/web/`.
