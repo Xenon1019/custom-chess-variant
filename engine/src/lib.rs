@@ -10,6 +10,8 @@ pub mod nnue;
 pub mod perft;
 pub mod san;
 pub mod search;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod sprt;
 pub mod time;
 pub mod tt;
 pub mod types;

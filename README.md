@@ -104,6 +104,9 @@ python3 engine/tools/uci_test.py --bin engine/target/release/vanguard
 # Self-play sanity games
 cargo run --manifest-path engine/Cargo.toml --release --example selfplay -- --games 4 --depth 4 --diverse
 
+# SPRT / gauntlet strength testing (built-in or UCI binaries)
+cargo run --manifest-path engine/Cargo.toml --release --example sprt -- --engine-a builtin:nnue --engine-b builtin:hce --nodes 5000 --max-games 40 --concurrency 2 --no-sprt
+
 # Performance benchmark suite (run after major perf-relevant engine changes)
 cargo run --manifest-path engine/Cargo.toml --release --example bench
 ```

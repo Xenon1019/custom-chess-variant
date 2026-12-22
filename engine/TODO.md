@@ -31,6 +31,7 @@
 ## Post-v1 Completed
 
 - [x] P1 Performance: Fancy magic bitboards (`OnceLock` runtime tables, `engine/src/attacks.rs`), bulk bitboard pawn movegen + tactical/quiet split + `is_pseudo_legal` + Vanguard-safe fast legality (`slider_pinned | knight_blockers`, `engine/src/movegen.rs`), staged `MovePicker` & tactical `qsearch` (`engine/src/search.rs`)
+- [x] SPRT / Gauntlet match harness: zero-dep multi-threaded paired-opening runner with exact pentanomial GSPRT LLR, Elo/CI/LOS, built-in & UCI subprocess players, adjudication, opening generator/EPD loader, and PGN output (`engine/src/sprt.rs`, `engine/examples/sprt.rs`, `engine/tests/sprt_smoke.rs`)
 
 ## Future Backlog
 
@@ -39,7 +40,7 @@
 - Multi-threaded search (`Lazy SMP`) with lock-free atomic TT and UCI `Threads` option
 
 ### Playing Strength
-- NNUE v2 pipeline: 250k–1M+ d4+ self-play samples (opening-weighted, multi-generation bootstrap), wider/SCReLU + king/phase-bucketed architecture, and automated SPRT/gauntlet match harness
+- NNUE v2 pipeline: 250k–1M+ d4+ self-play samples (opening-weighted, multi-generation bootstrap), wider/SCReLU + king/phase-bucketed architecture
 - Deeper search heuristics: improving/history-aware LMR, LMP & futility pruning, countermove/continuation/capture history, IIR & singular extensions, multi-slot TT buckets with cached static eval, and Q-search TT probing + mandatory-capture stand-pat hardening
 - Dynamic time management (early exit on forced/stable PV moves; extension on score drop/best-move flip)
 
