@@ -218,11 +218,104 @@ fn boxed_pv_table() -> Box<[[Move; MAX_PLY]; MAX_PLY]> {
         .expect("pv_table box length matches MAX_PLY")
 }
 
-fn boxed_acc_stack() -> Box<[Accumulator; MAX_PLY + 2]> {
-    vec![Accumulator::default(); MAX_PLY + 2]
-        .into_boxed_slice()
-        .try_into()
-        .expect("acc_stack box length matches MAX_PLY + 2")
+#[derive(Copy, Clone, Debug, Default)]
+enum AccDelta {
+    #[default]
+    Null,
+    Move {
+        us: Color,
+        moved_piece: Piece,
+        mv: Move,
+        captured: Option<Piece>,
+    },
+}
+
+struct AccStack {
+    accs: Box<[Accumulator; MAX_PLY + 2]>,
+    deltas: Box<[AccDelta; MAX_PLY + 2]>,
+    computed: [bool; MAX_PLY + 2],
+}
+
+impl AccStack {
+    fn new() -> Self {
+        Self {
+            accs: vec![Accumulator::default(); MAX_PLY + 2]
+                .into_boxed_slice()
+                .try_into()
+                .expect("acc_stack accs length matches MAX_PLY + 2"),
+            deltas: vec![AccDelta::default(); MAX_PLY + 2]
+                .into_boxed_slice()
+                .try_into()
+                .expect("acc_stack deltas length matches MAX_PLY + 2"),
+            computed: [false; MAX_PLY + 2],
+        }
+    }
+
+    #[inline]
+    fn reset_root(&mut self, net: &NnueNet, pos: &Position) {
+        self.accs[0] = Accumulator::refresh(net, pos);
+        self.computed.fill(false);
+        self.computed[0] = true;
+    }
+
+    #[cfg(test)]
+    fn set_computed(&mut self, ply: usize, acc: Accumulator) {
+        self.accs[ply] = acc;
+        self.computed[ply] = true;
+    }
+
+    #[inline]
+    fn push_move(
+        &mut self,
+        ply: usize,
+        us: Color,
+        moved_piece: Piece,
+        mv: Move,
+        captured: Option<Piece>,
+    ) {
+        self.deltas[ply + 1] = AccDelta::Move {
+            us,
+            moved_piece,
+            mv,
+            captured,
+        };
+        self.computed[ply + 1] = false;
+    }
+
+    #[inline]
+    fn push_null(&mut self, ply: usize) {
+        self.deltas[ply + 1] = AccDelta::Null;
+        self.computed[ply + 1] = false;
+    }
+
+    #[inline]
+    fn ensure_computed(&mut self, net: &NnueNet, ply: usize) {
+        if self.computed[ply] {
+            return;
+        }
+        let mut anc = ply;
+        while anc > 0 && !self.computed[anc] {
+            anc -= 1;
+        }
+        debug_assert!(self.computed[anc]);
+        for p in anc..ply {
+            match self.deltas[p + 1] {
+                AccDelta::Null => {
+                    self.accs[p + 1] = self.accs[p];
+                }
+                AccDelta::Move {
+                    us,
+                    moved_piece,
+                    mv,
+                    captured,
+                } => {
+                    let (left, right) = self.accs.split_at_mut(p + 1);
+                    right[0].apply_move_from(net, &left[p], us, moved_piece, mv, captured);
+                }
+            }
+            self.computed[p + 1] = true;
+        }
+    }
 }
 
 pub struct Searcher {
@@ -237,7 +330,7 @@ pub struct Searcher {
     pv_len: [usize; MAX_PLY],
     eval_mode: EvalMode,
     nnue_net: &'static NnueNet,
-    acc_stack: Box<[Accumulator; MAX_PLY + 2]>,
+    acc_stack: Box<AccStack>,
 }
 
 impl Searcher {
@@ -258,7 +351,7 @@ impl Searcher {
             pv_len: [0; MAX_PLY],
             eval_mode: EvalMode::default(),
             nnue_net: nnue::default_net(),
-            acc_stack: boxed_acc_stack(),
+            acc_stack: Box::new(AccStack::new()),
         }
     }
 
@@ -338,7 +431,7 @@ impl Searcher {
         }
 
         if self.eval_mode == EvalMode::Nnue {
-            self.acc_stack[0] = Accumulator::refresh(self.nnue_net, &root_pos);
+            self.acc_stack.reset_root(self.nnue_net, &root_pos);
         }
 
         let tm = TimeManager::new(limits, root_pos.side_to_move(), Arc::clone(&self.stop_flag));
@@ -454,33 +547,20 @@ impl Searcher {
     }
 
     #[inline]
-    fn eval_node(&self, pos: &Position, ply: usize) -> i32 {
+    fn eval_node(&mut self, pos: &Position, ply: usize) -> i32 {
         let raw = match self.eval_mode {
-            EvalMode::Nnue => self.acc_stack[ply].evaluate(self.nnue_net, pos.side_to_move()),
+            EvalMode::Nnue => {
+                self.acc_stack.ensure_computed(self.nnue_net, ply);
+                #[cfg(debug_assertions)]
+                debug_assert_eq!(
+                    self.acc_stack.accs[ply],
+                    Accumulator::refresh(self.nnue_net, pos)
+                );
+                self.acc_stack.accs[ply].evaluate(self.nnue_net, pos.side_to_move())
+            }
             EvalMode::Hce => eval::evaluate_hce(pos),
         };
         raw.clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1)
-    }
-
-    #[inline]
-    fn push_acc_after_make(
-        &mut self,
-        ply: usize,
-        us: Color,
-        moved_piece: Piece,
-        mv: Move,
-        captured: Option<Piece>,
-    ) {
-        if self.eval_mode == EvalMode::Nnue {
-            self.acc_stack[ply + 1] = Accumulator::apply_move(
-                self.nnue_net,
-                &self.acc_stack[ply],
-                us,
-                moved_piece,
-                mv,
-                captured,
-            );
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -575,7 +655,7 @@ impl Searcher {
                 let next_depth = depth.saturating_sub(1 + reduction);
                 let null_undo = pos.make_null_move();
                 if self.eval_mode == EvalMode::Nnue {
-                    self.acc_stack[ply_idx + 1] = self.acc_stack[ply_idx];
+                    self.acc_stack.push_null(ply_idx);
                 }
                 let score = -self.negamax(
                     pos,
@@ -611,18 +691,16 @@ impl Searcher {
             if !movegen::is_legal_move(pos, mv, &legality) {
                 continue;
             }
-            let moved_piece = pos.piece_at(mv.from()).map(|(_, p)| p);
+            let moved_piece = if self.eval_mode == EvalMode::Nnue {
+                pos.piece_at(mv.from()).map(|(_, p)| p)
+            } else {
+                None
+            };
 
             let undo = pos.make_move(mv);
             if let Some(mp) = moved_piece {
-                self.push_acc_after_make(ply_idx, us, mp, mv, undo.captured);
-            }
-            #[cfg(debug_assertions)]
-            if self.eval_mode == EvalMode::Nnue {
-                debug_assert_eq!(
-                    self.acc_stack[ply_idx + 1],
-                    Accumulator::refresh(self.nnue_net, pos)
-                );
+                self.acc_stack
+                    .push_move(ply_idx, us, mp, mv, undo.captured);
             }
             legal_count += 1;
 
@@ -820,18 +898,16 @@ impl Searcher {
                 continue;
             }
 
-            let moved_piece = pos.piece_at(mv.from()).map(|(_, p)| p);
+            let moved_piece = if self.eval_mode == EvalMode::Nnue {
+                pos.piece_at(mv.from()).map(|(_, p)| p)
+            } else {
+                None
+            };
 
             let undo = pos.make_move(mv);
             if let Some(mp) = moved_piece {
-                self.push_acc_after_make(ply_idx, us, mp, mv, undo.captured);
-            }
-            #[cfg(debug_assertions)]
-            if self.eval_mode == EvalMode::Nnue {
-                debug_assert_eq!(
-                    self.acc_stack[ply_idx + 1],
-                    Accumulator::refresh(self.nnue_net, pos)
-                );
+                self.acc_stack
+                    .push_move(ply_idx, us, mp, mv, undo.captured);
             }
             legal_count += 1;
 
@@ -1123,7 +1199,9 @@ mod tests {
                 let mut searcher = Searcher::new(1);
                 searcher.set_eval_mode(mode);
                 if mode == EvalMode::Nnue {
-                    searcher.acc_stack[1] = Accumulator::refresh(searcher.nnue_net, &pos);
+                    searcher
+                        .acc_stack
+                        .set_computed(1, Accumulator::refresh(searcher.nnue_net, &pos));
                 }
                 let tm = TimeManager::new(
                     &SearchLimits::default(),

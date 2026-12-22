@@ -17,8 +17,10 @@ Single source of truth for performance baselines.
 | **Option A Hardening + NNUE (default)** | 2026-12-22 | `130,116` nodes · `25.49 ms` · **5.10M NPS** | `1,211,387` nodes · `43.28 ms` · **27.99M NPS** | `600,000` evals · `53.77 ms` · **11.16M evals/s** (`89.6 ns/eval`, `checksum=132800000`) |
 | **P1: Magic + FastLegality + MovePicker + HCE (`--hce`)** | 2026-12-22 | `134,815` nodes · `26.80 ms` (**1.28× faster**) · **5.03M NPS** (**+27.4%**) | `1,211,387` nodes · `12.13 ms` (**3.75× faster**) · **99.87M NPS** | `600,000` evals · `68.68 ms` · **8.74M evals/s** (`114.5 ns/eval`, `checksum=107950000`) |
 | **P1: Magic + FastLegality + MovePicker + NNUE (default)** | 2026-12-22 | `136,341` nodes · `19.89 ms` (**1.28× faster**) · **6.86M NPS** (**+34.4%**) | `1,211,387` nodes · `12.51 ms` (**3.46× faster**) · **96.83M NPS** | `600,000` evals · `54.43 ms` · **11.02M evals/s** (`90.7 ns/eval`, `checksum=132800000`) |
+| **P2: Lazy NNUE + SIMD + HCE (`--hce`)** | 2026-12-22 | `134,815` nodes · `26.12 ms` · **5.16M NPS** (**+2.6%**) | `1,211,387` nodes · `11.72 ms` · **103.39M NPS** | `600,000` evals · `67.01 ms` · **8.95M evals/s** (`111.7 ns/eval`, `checksum=107950000`) |
+| **P2: Lazy NNUE + SIMD + NNUE (default)** | 2026-12-22 | `136,341` nodes · `19.12 ms` · **7.13M NPS** (**+4.0%**) | `1,211,387` nodes · `11.41 ms` · **106.13M NPS** | `600,000` evals · `27.29 ms` (**2.00× faster**) · **21.98M evals/s** (`45.5 ns/eval`, `checksum=132800000`) |
 
-> Note: NNUE eval throughput above is measured *from scratch* (`Accumulator::refresh`); during search it runs incrementally on `acc_stack`, boosting P1 search NPS by **+36.4%** over HCE (`6.86M` vs `5.03M`).
+> Note: NNUE eval throughput above is measured *from scratch* (`nnue::evaluate`, whole-operation register-resident AVX2); during search it runs lazily and incrementally via `AccStack`, boosting P2 search NPS by **+38.2%** over HCE (`7.13M` vs `5.16M`). Deeper `d7` NNUE search (`885,812` nodes, 64 MB TT): `132–139 ms` (`6.39–6.71M NPS`).
 
 ## Usage
 

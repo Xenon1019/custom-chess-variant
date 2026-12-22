@@ -32,11 +32,11 @@
 
 - [x] P1 Performance: Fancy magic bitboards (`OnceLock` runtime tables, `engine/src/attacks.rs`), bulk bitboard pawn movegen + tactical/quiet split + `is_pseudo_legal` + Vanguard-safe fast legality (`slider_pinned | knight_blockers`, `engine/src/movegen.rs`), staged `MovePicker` & tactical `qsearch` (`engine/src/search.rs`)
 - [x] SPRT / Gauntlet match harness: zero-dep multi-threaded paired-opening runner with exact pentanomial GSPRT LLR, Elo/CI/LOS, built-in & UCI subprocess players, adjudication, opening generator/EPD loader, and PGN output (`engine/src/sprt.rs`, `engine/examples/sprt.rs`, `engine/tests/sprt_smoke.rs`)
+- [x] P2 Performance: Lazy heap-boxed NNUE `AccStack` (`engine/src/search.rs`), 32-byte-aligned `NnueNet`/`Accumulator`, fused `apply_move_from`, and explicit SIMD kernels (whole-operation `AVX2`, inline `SSE2`, `NEON`, scalar fallback for `wasm32`, `engine/src/nnue.rs`)
 
 ## Future Backlog
 
 ### Performance
-- Lazy NNUE accumulator sync (update only on evaluated nodes) and explicit SIMD (`AVX2`/`SSE2`/`NEON`) kernels in `src/nnue.rs`
 - Multi-threaded search (`Lazy SMP`) with lock-free atomic TT and UCI `Threads` option
 
 ### Playing Strength
