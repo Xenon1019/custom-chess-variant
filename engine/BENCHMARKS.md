@@ -15,8 +15,10 @@ Single source of truth for performance baselines.
 | **P0 Fixes + NNUE (default)** | 2026-12-22 | `130,116` nodes · `24.64 ms` · **5.28M NPS** | `1,211,387` nodes · `40.71 ms` · **29.76M NPS** | `600,000` evals · `42.83 ms` · **14.01M evals/s** (`71.4 ns/eval`, `checksum=132800000`) |
 | **Option A Hardening + HCE (`--hce`)** | 2026-12-22 | `135,348` nodes · `34.27 ms` · **3.95M NPS** | `1,211,387` nodes · `45.47 ms` · **26.64M NPS** | `600,000` evals · `74.32 ms` · **8.07M evals/s** (`123.9 ns/eval`, `checksum=107950000`) |
 | **Option A Hardening + NNUE (default)** | 2026-12-22 | `130,116` nodes · `25.49 ms` · **5.10M NPS** | `1,211,387` nodes · `43.28 ms` · **27.99M NPS** | `600,000` evals · `53.77 ms` · **11.16M evals/s** (`89.6 ns/eval`, `checksum=132800000`) |
+| **P1: Magic + FastLegality + MovePicker + HCE (`--hce`)** | 2026-12-22 | `134,815` nodes · `26.80 ms` (**1.28× faster**) · **5.03M NPS** (**+27.4%**) | `1,211,387` nodes · `12.13 ms` (**3.75× faster**) · **99.87M NPS** | `600,000` evals · `68.68 ms` · **8.74M evals/s** (`114.5 ns/eval`, `checksum=107950000`) |
+| **P1: Magic + FastLegality + MovePicker + NNUE (default)** | 2026-12-22 | `136,341` nodes · `19.89 ms` (**1.28× faster**) · **6.86M NPS** (**+34.4%**) | `1,211,387` nodes · `12.51 ms` (**3.46× faster**) · **96.83M NPS** | `600,000` evals · `54.43 ms` · **11.02M evals/s** (`90.7 ns/eval`, `checksum=132800000`) |
 
-> Note: NNUE eval throughput above is measured *from scratch* (`Accumulator::refresh`); during search it runs incrementally on `acc_stack`, boosting search NPS by **+22.9%** over HCE + Adv Search.
+> Note: NNUE eval throughput above is measured *from scratch* (`Accumulator::refresh`); during search it runs incrementally on `acc_stack`, boosting P1 search NPS by **+36.4%** over HCE (`6.86M` vs `5.03M`).
 
 ## Usage
 

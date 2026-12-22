@@ -1,4 +1,4 @@
-use crate::types::{Color, File, GameStatus, Piece, Rank};
+use crate::types::{Bitboard, Color, File, GameStatus, Piece, Rank};
 
 pub const ENGINE_NAME: &str = "Vanguard";
 pub const ENGINE_VERSION: &str = "0.1.0";
@@ -73,6 +73,12 @@ pub const fn pawn_promotion_rank(color: Color) -> Rank {
 #[inline]
 pub const fn pawn_can_push(has_pseudo_legal_capture: bool) -> bool {
     !has_pseudo_legal_capture
+}
+
+/// Bitboard form of the per-pawn mandatory capture rule: returns only pawns that attack no enemy piece.
+#[inline]
+pub const fn filter_pushable_pawns(pawns: Bitboard, pawns_with_capture: Bitboard) -> Bitboard {
+    Bitboard(pawns.0 & !pawns_with_capture.0)
 }
 
 /// Terminal game status when `side_to_move` has no legal moves (stalemate also loses in Vanguard).

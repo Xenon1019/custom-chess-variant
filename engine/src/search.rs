@@ -20,11 +20,6 @@ const DEFAULT_MAX_DEPTH: u32 = 64;
 const MAX_CHECK_EXT_PLY: u32 = 24;
 const ABORT_CHECK_MASK: u64 = 2047;
 
-const SCORE_TT_MOVE: i32 = 1_000_000;
-const SCORE_GOOD_CAPTURE_BASE: i32 = 500_000;
-const SCORE_KILLER_1: i32 = 400_000;
-const SCORE_KILLER_2: i32 = 390_000;
-const SCORE_BAD_CAPTURE_BASE: i32 = -500_000;
 const HISTORY_MAX: i32 = 250_000;
 
 const ASPIRATION_WINDOW: i32 = 35;
@@ -518,7 +513,10 @@ impl Searcher {
         }
 
         let us = pos.side_to_move();
-        let in_check = pos.is_in_check(us);
+        let Some(legality) = movegen::LegalityInfo::compute(pos) else {
+            return -MATE_SCORE + ply as i32;
+        };
+        let in_check = legality.in_check;
 
         // Rule 8 draw/terminal priority: mate/stalemate overrides 50-move and insufficient material.
         if ply > 0 {
@@ -526,7 +524,7 @@ impl Searcher {
                 return 0;
             }
             if pos.is_fifty_move_draw() || pos.is_insufficient_material() {
-                if !movegen::has_legal_moves(pos) {
+                if !movegen::has_legal_moves_with_info(pos, &legality) {
                     return -MATE_SCORE + ply as i32;
                 }
                 return 0;
@@ -566,7 +564,7 @@ impl Searcher {
 
             if try_rfp || try_nmp {
                 // In Vanguard stalemate is a loss, so verify a legal move exists before pruning.
-                if !movegen::has_legal_moves(pos) {
+                if !movegen::has_legal_moves_with_info(pos, &legality) {
                     return -MATE_SCORE + ply as i32;
                 }
                 if try_rfp {
@@ -600,16 +598,7 @@ impl Searcher {
             }
         }
 
-        let mut pseudo = MoveList::new();
-        movegen::generate_pseudo_legal_moves(pos, &mut pseudo);
-
-        let mut scores = [0i32; movegen::MAX_MOVES];
-        let count = pseudo.len();
-        for i in 0..count {
-            scores[i] = self.score_move(pos, pseudo[i], tt_move, ply_idx);
-        }
-        let moves = pseudo.as_mut_slice();
-
+        let mut picker = MovePicker::new(tt_move, self.killers[ply_idx][0], self.killers[ply_idx][1]);
         let orig_alpha = alpha;
         let mut best_move = Move::NONE;
         let mut best_score = -INF;
@@ -618,15 +607,13 @@ impl Searcher {
         let mut quiet_count = 0usize;
         let lmr = lmr_table();
 
-        for i in 0..count {
-            let mv = pick_best_move(moves, &mut scores, i, count);
+        while let Some(mv) = picker.next(pos, &self.history) {
+            if !movegen::is_legal_move(pos, mv, &legality) {
+                continue;
+            }
             let moved_piece = pos.piece_at(mv.from()).map(|(_, p)| p);
 
             let undo = pos.make_move(mv);
-            if pos.is_in_check(us) {
-                pos.unmake_move(mv, undo);
-                continue;
-            }
             if let Some(mp) = moved_piece {
                 self.push_acc_after_make(ply_idx, us, mp, mv, undo.captured);
             }
@@ -717,7 +704,7 @@ impl Searcher {
                 }
             }
 
-            if is_quiet {
+            if is_quiet && quiet_count < quiet_tried.len() {
                 quiet_tried[quiet_count] = mv;
                 quiet_count += 1;
             }
@@ -764,37 +751,26 @@ impl Searcher {
             return self.eval_node(pos, ply_idx);
         }
 
+        let us = pos.side_to_move();
+        let Some(legality) = movegen::LegalityInfo::compute(pos) else {
+            return -MATE_SCORE + ply as i32;
+        };
+        let in_check = legality.in_check;
+
         if pos.repetition_count() >= 2 {
             return 0;
         }
         if pos.is_fifty_move_draw() || pos.is_insufficient_material() {
-            if !movegen::has_legal_moves(pos) {
+            if !movegen::has_legal_moves_with_info(pos, &legality) {
                 return -MATE_SCORE + ply as i32;
             }
             return 0;
         }
 
-        let us = pos.side_to_move();
-        let in_check = pos.is_in_check(us);
-
-        let mut pseudo = MoveList::new();
-        movegen::generate_pseudo_legal_moves(pos, &mut pseudo);
-        let count = pseudo.len();
         let mut stand_pat = 0i32;
-
         if !in_check {
             // Confirm at least one legal move exists before standing pat (stalemate is a loss!).
-            let mut has_legal = false;
-            for &mv in pseudo.iter() {
-                let undo = pos.make_move(mv);
-                let legal = !pos.is_in_check(us);
-                pos.unmake_move(mv, undo);
-                if legal {
-                    has_legal = true;
-                    break;
-                }
-            }
-            if !has_legal {
+            if !movegen::has_legal_moves_with_info(pos, &legality) {
                 return -MATE_SCORE + ply as i32;
             }
 
@@ -807,18 +783,18 @@ impl Searcher {
             }
         }
 
-        let mut scores = [0i32; movegen::MAX_MOVES];
-        let mut search_count = 0usize;
-        let moves = pseudo.as_mut_slice();
+        let mut pseudo = MoveList::new();
+        if in_check {
+            movegen::generate_pseudo_legal_moves(pos, &mut pseudo);
+        } else {
+            movegen::generate_tactical_moves(pos, &mut pseudo);
+        }
 
-        for i in 0..count {
-            let mv = moves[i];
-            if !in_check && !mv.is_capture() && !mv.is_promotion() {
-                continue;
-            }
-            moves[search_count] = mv;
-            scores[search_count] = score_tactical_move(pos, mv);
-            search_count += 1;
+        let mut scores = [0i32; movegen::MAX_MOVES];
+        let search_count = pseudo.len();
+        let moves = pseudo.as_mut_slice();
+        for i in 0..search_count {
+            scores[i] = score_tactical_move(pos, moves[i]);
         }
 
         let mut legal_count = 0u32;
@@ -840,13 +816,13 @@ impl Searcher {
                 }
             }
 
+            if !movegen::is_legal_move(pos, mv, &legality) {
+                continue;
+            }
+
             let moved_piece = pos.piece_at(mv.from()).map(|(_, p)| p);
 
             let undo = pos.make_move(mv);
-            if pos.is_in_check(us) {
-                pos.unmake_move(mv, undo);
-                continue;
-            }
             if let Some(mp) = moved_piece {
                 self.push_acc_after_make(ply_idx, us, mp, mv, undo.captured);
             }
@@ -879,29 +855,6 @@ impl Searcher {
         }
 
         alpha
-    }
-
-    #[inline]
-    fn score_move(&self, pos: &Position, mv: Move, tt_move: Move, ply: usize) -> i32 {
-        if mv == tt_move {
-            return SCORE_TT_MOVE;
-        }
-        if mv.is_capture() || mv.is_promotion() {
-            let tac = score_tactical_move(pos, mv);
-            return if mv.is_promotion() || see(pos, mv) >= 0 {
-                SCORE_GOOD_CAPTURE_BASE + tac
-            } else {
-                SCORE_BAD_CAPTURE_BASE + tac
-            };
-        }
-        if mv == self.killers[ply][0] {
-            return SCORE_KILLER_1;
-        }
-        if mv == self.killers[ply][1] {
-            return SCORE_KILLER_2;
-        }
-        let us = pos.side_to_move().index();
-        self.history[us][mv.from().index()][mv.to().index()].clamp(-HISTORY_MAX, HISTORY_MAX)
     }
 
     #[inline]
@@ -966,6 +919,175 @@ fn score_tactical_move(pos: &Position, mv: Move) -> i32 {
         score += eval::piece_value_mg(promo) * 8;
     }
     score
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum PickerStage {
+    TtMove,
+    GenTacticals,
+    GoodTacticals,
+    Killer1,
+    Killer2,
+    GenQuiets,
+    Quiets,
+    BadTacticals,
+    Done,
+}
+
+/// Staged move generator & picker: tries `tt_move`, then good tacticals (`SEE >= 0`),
+/// killers, history-ordered quiets, and finally bad captures without eager movegen/SEE work.
+struct MovePicker {
+    stage: PickerStage,
+    tt_move: Move,
+    killer1: Move,
+    killer2: Move,
+    list: MoveList,
+    scores: [i32; movegen::MAX_MOVES],
+    idx: usize,
+    bad_captures: [Move; movegen::MAX_MOVES],
+    bad_len: usize,
+    bad_idx: usize,
+}
+
+impl MovePicker {
+    #[inline]
+    fn new(tt_move: Move, killer1: Move, killer2: Move) -> Self {
+        Self {
+            stage: PickerStage::TtMove,
+            tt_move,
+            killer1,
+            killer2,
+            list: MoveList::new(),
+            scores: [0; movegen::MAX_MOVES],
+            idx: 0,
+            bad_captures: [Move::NONE; movegen::MAX_MOVES],
+            bad_len: 0,
+            bad_idx: 0,
+        }
+    }
+
+    #[inline]
+    fn next(&mut self, pos: &Position, history: &[[[i32; 64]; 64]; 2]) -> Option<Move> {
+        loop {
+            match self.stage {
+                PickerStage::TtMove => {
+                    self.stage = PickerStage::GenTacticals;
+                    if !self.tt_move.is_none() && movegen::is_pseudo_legal(pos, self.tt_move) {
+                        return Some(self.tt_move);
+                    }
+                }
+                PickerStage::GenTacticals => {
+                    movegen::generate_tactical_moves(pos, &mut self.list);
+                    let len = self.list.len();
+                    for i in 0..len {
+                        let mv = self.list[i];
+                        self.scores[i] = if mv == self.tt_move {
+                            i32::MIN
+                        } else {
+                            score_tactical_move(pos, mv)
+                        };
+                    }
+                    self.idx = 0;
+                    self.stage = PickerStage::GoodTacticals;
+                }
+                PickerStage::GoodTacticals => {
+                    let len = self.list.len();
+                    while self.idx < len {
+                        let mv = pick_best_move(
+                            self.list.as_mut_slice(),
+                            &mut self.scores,
+                            self.idx,
+                            len,
+                        );
+                        let score = self.scores[self.idx];
+                        self.idx += 1;
+                        if score == i32::MIN || mv == self.tt_move {
+                            continue;
+                        }
+                        if mv.is_promotion() || see(pos, mv) >= 0 {
+                            return Some(mv);
+                        }
+                        if self.bad_len < movegen::MAX_MOVES {
+                            self.bad_captures[self.bad_len] = mv;
+                            self.bad_len += 1;
+                        }
+                    }
+                    self.stage = PickerStage::Killer1;
+                }
+                PickerStage::Killer1 => {
+                    self.stage = PickerStage::Killer2;
+                    let k = self.killer1;
+                    if !k.is_none()
+                        && k != self.tt_move
+                        && !k.is_capture()
+                        && !k.is_promotion()
+                        && movegen::is_pseudo_legal(pos, k)
+                    {
+                        return Some(k);
+                    }
+                }
+                PickerStage::Killer2 => {
+                    self.stage = PickerStage::GenQuiets;
+                    let k = self.killer2;
+                    if !k.is_none()
+                        && k != self.tt_move
+                        && k != self.killer1
+                        && !k.is_capture()
+                        && !k.is_promotion()
+                        && movegen::is_pseudo_legal(pos, k)
+                    {
+                        return Some(k);
+                    }
+                }
+                PickerStage::GenQuiets => {
+                    movegen::generate_quiet_moves(pos, &mut self.list);
+                    let us = pos.side_to_move().index();
+                    let len = self.list.len();
+                    for i in 0..len {
+                        let mv = self.list[i];
+                        self.scores[i] = if mv == self.tt_move
+                            || mv == self.killer1
+                            || mv == self.killer2
+                        {
+                            i32::MIN
+                        } else {
+                            history[us][mv.from().index()][mv.to().index()]
+                        };
+                    }
+                    self.idx = 0;
+                    self.stage = PickerStage::Quiets;
+                }
+                PickerStage::Quiets => {
+                    let len = self.list.len();
+                    while self.idx < len {
+                        let mv = pick_best_move(
+                            self.list.as_mut_slice(),
+                            &mut self.scores,
+                            self.idx,
+                            len,
+                        );
+                        let score = self.scores[self.idx];
+                        self.idx += 1;
+                        if score == i32::MIN {
+                            continue;
+                        }
+                        return Some(mv);
+                    }
+                    self.bad_idx = 0;
+                    self.stage = PickerStage::BadTacticals;
+                }
+                PickerStage::BadTacticals => {
+                    if self.bad_idx < self.bad_len {
+                        let mv = self.bad_captures[self.bad_idx];
+                        self.bad_idx += 1;
+                        return Some(mv);
+                    }
+                    self.stage = PickerStage::Done;
+                }
+                PickerStage::Done => return None,
+            }
+        }
+    }
 }
 
 #[inline]

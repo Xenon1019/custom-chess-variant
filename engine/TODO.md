@@ -28,14 +28,15 @@
 - [x] Minor cleanups: `update_pv` slice bound (`src/search.rs`), `evaluate_hce` clamp & `QUEEN_MG_PST` symmetry (`src/eval.rs`), `format_pv_san` `clone_board_only` (`src/uci.rs`), `divide` `sort_by_cached_key` (`src/perft.rs`), `examples/selfplay.rs` `pos.side_to_move()` indexing, `examples/train_nnue.rs` `is_multiple_of` consistency
 - [x] Add hardening & regression tests covering the items above (`tests/phase4_uci.rs`, `tests/phase5_hardening.rs`, `tests/phase6_search_nnue.rs`)
 
+## Post-v1 Completed
+
+- [x] P1 Performance: Fancy magic bitboards (`OnceLock` runtime tables, `engine/src/attacks.rs`), bulk bitboard pawn movegen + tactical/quiet split + `is_pseudo_legal` + Vanguard-safe fast legality (`slider_pinned | knight_blockers`, `engine/src/movegen.rs`), staged `MovePicker` & tactical `qsearch` (`engine/src/search.rs`)
+
 ## Future Backlog
 
 ### Performance
-- Magic bitboards in `src/attacks.rs` (slider attack lookup tables)
-- Staged/lazy move ordering (try `tt_move` before movegen/`see()`) and dedicated tactical movegen in `qsearch`
 - Lazy NNUE accumulator sync (update only on evaluated nodes) and explicit SIMD (`AVX2`/`SSE2`/`NEON`) kernels in `src/nnue.rs`
 - Multi-threaded search (`Lazy SMP`) with lock-free atomic TT and UCI `Threads` option
-- Vanguard-safe fast legality filtering (asymmetric discovered/blocked knight checks without full `make`/`unmake`)
 
 ### Playing Strength
 - NNUE v2 pipeline: 250k–1M+ d4+ self-play samples (opening-weighted, multi-generation bootstrap), wider/SCReLU + king/phase-bucketed architecture, and automated SPRT/gauntlet match harness

@@ -132,9 +132,23 @@ impl Position {
 
     /// Returns true if `sq` is attacked by any piece belonging to `attacker`.
     /// Uses `knight_attackers_to` because variant knight attacks are asymmetric.
+    #[inline]
     pub fn is_square_attacked_by(&self, sq: Square, attacker: Color) -> bool {
-        let occ = self.occupancy();
-        let atk_occ = self.colors[attacker.index()];
+        self.is_square_attacked_by_with_occ(sq, attacker, self.occupancy(), Bitboard(!0u64))
+    }
+
+    /// Returns true if `sq` is attacked by any `attacker` piece in `attacker_mask`
+    /// under an arbitrary board occupancy `occ`.
+    /// Uses `knight_attackers_to` because variant knight attacks are asymmetric.
+    #[inline]
+    pub fn is_square_attacked_by_with_occ(
+        &self,
+        sq: Square,
+        attacker: Color,
+        occ: Bitboard,
+        attacker_mask: Bitboard,
+    ) -> bool {
+        let atk_occ = self.colors[attacker.index()] & attacker_mask;
 
         // Pawns attacking `sq` sit on the squares that a defender-colored pawn on `sq` attacks.
         let pawn_attackers = attacks::pawn_attacks(attacker.opposite(), sq);
