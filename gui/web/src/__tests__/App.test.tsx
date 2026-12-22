@@ -393,4 +393,121 @@ describe('App (Phase G3)', () => {
     expect(screen.getByLabelText(/Black clock/i)).toHaveTextContent(/^\d+:\d{2}$/);
     expect(document.body.textContent).not.toContain('NaN');
   });
+
+  it('toggles sound mute, switches 4 board themes, and auto-resumes persisted game & settings', async () => {
+    const first = createMockAdapter();
+    const { container, unmount } = render(<App adapter={first.adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    // Header mute button toggles aria-pressed.
+    const muteBtn = screen.getByRole('button', { name: 'Mute sound' });
+    expect(muteBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(muteBtn);
+    expect(screen.getByRole('button', { name: 'Unmute sound' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+
+    // Select Walnut board theme swatch and verify light square color changes.
+    fireEvent.click(screen.getByRole('radio', { name: 'Walnut' }));
+    expect(screen.getByRole('radio', { name: 'Walnut' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(container.querySelector('[data-square="a8"]')).toHaveStyle({
+      backgroundColor: '#e8d5b5',
+    });
+
+    // Play d2d3 and wait for engine reply d7d6.
+    fireEvent.pointerDown(container.querySelector('[data-square="d2"]')!, {
+      button: 0,
+      pointerId: 1,
+    });
+    fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, {
+      button: 0,
+      pointerId: 2,
+    });
+
+    await waitFor(() => {
+      const moveHistory = screen.getByLabelText('Move history');
+      expect(within(moveHistory).getByRole('button', { name: 'd3' })).toBeInTheDocument();
+      expect(within(moveHistory).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+    });
+
+    unmount();
+
+    // Remount and verify auto-resume restores moves, theme, and sound mute.
+    const second = createMockAdapter();
+    const remounted = render(<App adapter={second.adapter} />);
+
+    await waitFor(() => {
+      const moveHistory = screen.getByLabelText('Move history');
+      expect(within(moveHistory).getByRole('button', { name: 'd3' })).toBeInTheDocument();
+      expect(within(moveHistory).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: 'Unmute sound' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByRole('radio', { name: 'Walnut' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(remounted.container.querySelector('[data-square="a8"]')).toHaveStyle({
+      backgroundColor: '#e8d5b5',
+    });
+  });
+
+  it('recovers gracefully from a corrupted persisted game without crashing', async () => {
+    window.localStorage.setItem('vanguard.gui.game.v1', '{corrupted');
+    const { adapter } = createMockAdapter();
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    expect(screen.getByRole('note')).toHaveTextContent(/could not be restored/i);
+    const savedRaw = window.localStorage.getItem('vanguard.gui.game.v1');
+    expect(savedRaw).not.toBeNull();
+    expect(savedRaw).not.toBe('{corrupted');
+    expect(JSON.parse(savedRaw!)).toMatchObject({
+      version: 1,
+      startFen: START_FEN,
+      moves: [],
+    });
+  });
+
+  it('preserves persisted clock times when temporarily switching a timed game to Analysis Mode', async () => {
+    const { adapter } = createMockAdapter();
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    // Start a 3+2 Pass & Play game.
+    fireEvent.click(screen.getAllByRole('button', { name: 'New Game' })[0]);
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Pass & Play' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '3+2' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start Game' }));
+
+    expect(screen.getByLabelText(/White clock/i)).toHaveTextContent('3:00');
+    const savedBefore = JSON.parse(window.localStorage.getItem('vanguard.gui.game.v1')!);
+    expect(savedBefore.clockTimes).toEqual({ wMs: 180_000, bMs: 180_000 });
+
+    // Switch to Analysis Mode -> clocks stay persisted (not wiped).
+    fireEvent.click(screen.getByRole('button', { name: 'Analysis' }));
+    const savedInAnalysis = JSON.parse(window.localStorage.getItem('vanguard.gui.game.v1')!);
+    expect(savedInAnalysis.clockTimes).toEqual({ wMs: 180_000, bMs: 180_000 });
+
+    // Switch back to Pass & Play -> clock displays intact.
+    fireEvent.click(screen.getByRole('button', { name: 'Pass & Play' }));
+    expect(screen.getByLabelText(/White clock/i)).toHaveTextContent('3:00');
+    expect(screen.getByLabelText(/Black clock/i)).toHaveTextContent('3:00');
+  });
 });

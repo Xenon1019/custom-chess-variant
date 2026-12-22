@@ -56,7 +56,7 @@ export function AnalysisPanel({
 
   return (
     <section
-      className="flex flex-col gap-2.5 rounded-md border p-3"
+      className="flex flex-col gap-2.5 rounded-md border p-3 shadow-sm"
       style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       aria-label="Engine analysis"
       data-analysis-panel="true"
@@ -88,8 +88,9 @@ export function AnalysisPanel({
               <button
                 key={mode}
                 type="button"
+                aria-pressed={evalMode === mode}
                 onClick={() => onChangeEvalMode(mode)}
-                className="min-h-[44px] px-2.5 uppercase transition-colors lg:min-h-[32px] lg:px-2"
+                className="min-h-[44px] px-2.5 uppercase transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] lg:min-h-[32px] lg:px-2"
                 style={{
                   backgroundColor:
                     evalMode === mode ? 'var(--accent)' : 'var(--bg-elevated)',
@@ -105,7 +106,7 @@ export function AnalysisPanel({
             type="button"
             disabled={!isOngoing}
             onClick={onToggleRunning}
-            className="min-h-[44px] rounded border px-3 text-xs font-semibold transition-colors disabled:opacity-45 lg:min-h-[32px] lg:px-2.5"
+            className="min-h-[44px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-45 lg:min-h-[32px] lg:px-2.5"
             style={{
               backgroundColor: running ? 'var(--bg-elevated)' : 'var(--accent)',
               borderColor: running ? 'var(--border)' : 'var(--accent)',

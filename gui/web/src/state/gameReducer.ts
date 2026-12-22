@@ -9,8 +9,10 @@ import {
   type GameState,
   type NotationMode,
   type SideChoice,
+  type TerminationOverride,
   type TimeControlConfig,
 } from './gameTypes';
+import type { PersistedSettingsV1 } from './persistence';
 
 export type GameAction =
   | { type: 'INIT_STARTPOS'; startFen: string }
@@ -36,10 +38,23 @@ export type GameAction =
   | { type: 'FLIP_BOARD' }
   | { type: 'SET_THEME'; themeId: BoardThemeId }
   | { type: 'SET_NOTATION'; notation: NotationMode }
+  | { type: 'TOGGLE_SOUND' }
+  | { type: 'SET_SOUND_MUTED'; muted: boolean }
   | { type: 'UPDATE_ENGINE_CONFIG'; patch: Partial<EngineConfig> }
   | { type: 'UPDATE_TIME_CONTROL'; timeControl: TimeControlConfig }
   | { type: 'TOGGLE_ANALYSIS' }
-  | { type: 'SET_ANALYSIS_RUNNING'; running: boolean };
+  | { type: 'SET_ANALYSIS_RUNNING'; running: boolean }
+  | {
+      type: 'HYDRATE_GAME';
+      mode: GameMode;
+      startFen: string;
+      moves: string[];
+      viewPly: number;
+      humanColor: ColorCode;
+      flipped: boolean;
+      terminationOverride: TerminationOverride;
+      clockTimes?: ClockTimes | null;
+    };
 
 export function clampDepth(depth: number): number {
   if (!Number.isFinite(depth)) {
@@ -55,21 +70,38 @@ export function clampMovetimeMs(ms: number): number {
   return Math.max(50, Math.min(10000, Math.round(ms)));
 }
 
-export function createInitialGameState(startFen = ''): GameState {
+export function createInitialGameState(
+  startFen = '',
+  initialSettings?: Partial<PersistedSettingsV1> | null,
+): GameState {
+  const engineConfig: EngineConfig = initialSettings?.engineConfig
+    ? {
+        ...DEFAULT_ENGINE_CONFIG,
+        ...initialSettings.engineConfig,
+        customDepth: clampDepth(initialSettings.engineConfig.customDepth),
+        customMovetimeMs: clampMovetimeMs(initialSettings.engineConfig.customMovetimeMs),
+      }
+    : { ...DEFAULT_ENGINE_CONFIG };
+  const timeControl: TimeControlConfig = initialSettings?.timeControl
+    ? { ...initialSettings.timeControl }
+    : { ...DEFAULT_TIME_CONTROL };
+
   return {
     mode: 'play_ai',
     startFen,
     moves: [],
     viewPly: 0,
     humanColor: 'w',
-    sideChoice: 'w',
-    engineConfig: { ...DEFAULT_ENGINE_CONFIG },
-    timeControl: { ...DEFAULT_TIME_CONTROL },
-    notation: 'san',
+    sideChoice: initialSettings?.sideChoice ?? 'w',
+    engineConfig,
+    timeControl,
+    notation: initialSettings?.notation ?? 'san',
     flipped: false,
-    themeId: 'slate',
+    themeId: initialSettings?.themeId ?? 'slate',
+    soundMuted: initialSettings?.soundMuted ?? false,
     analysisRunning: false,
     terminationOverride: null,
+    restoredClockTimes: null,
     gameSessionId: 0,
   };
 }
@@ -93,6 +125,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         moves: [],
         viewPly: 0,
         terminationOverride: null,
+        restoredClockTimes: null,
       };
 
     case 'PLAY_MOVE': {
@@ -176,6 +209,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         flipped: nextMode === 'play_ai' ? nextHumanColor === 'b' : false,
         analysisRunning: nextMode === 'analysis',
         terminationOverride: null,
+        restoredClockTimes: null,
         gameSessionId: state.gameSessionId + 1,
       };
     }
@@ -199,6 +233,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         moves: nextMoves,
         viewPly: nextMoves.length,
         terminationOverride: null,
+        restoredClockTimes: null,
         gameSessionId: state.gameSessionId + 1,
       };
     }
@@ -235,6 +270,31 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return state.notation === action.notation
         ? state
         : { ...state, notation: action.notation };
+
+    case 'TOGGLE_SOUND':
+      return { ...state, soundMuted: !state.soundMuted };
+
+    case 'SET_SOUND_MUTED':
+      return state.soundMuted === action.muted
+        ? state
+        : { ...state, soundMuted: action.muted };
+
+    case 'HYDRATE_GAME': {
+      const clampedViewPly = Math.max(0, Math.min(action.moves.length, action.viewPly));
+      return {
+        ...state,
+        mode: action.mode,
+        startFen: action.startFen,
+        moves: [...action.moves],
+        viewPly: clampedViewPly,
+        humanColor: action.humanColor,
+        flipped: action.flipped,
+        terminationOverride: action.terminationOverride,
+        analysisRunning: action.mode === 'analysis' && action.terminationOverride === null,
+        restoredClockTimes: action.clockTimes ? { ...action.clockTimes } : null,
+        gameSessionId: state.gameSessionId + 1,
+      };
+    }
 
     case 'UPDATE_ENGINE_CONFIG': {
       const merged: EngineConfig = { ...state.engineConfig, ...action.patch };

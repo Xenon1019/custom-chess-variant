@@ -98,4 +98,47 @@ describe('useChessClock', () => {
     expect(result.current.times.wMs).toBe(60_000);
     expect(onTimeout).not.toHaveBeenCalled();
   });
+
+  it('restores mid-game initialTimes on session change and continues ticking to timeout', () => {
+    let now = 5000;
+    const onTimeout = vi.fn();
+
+    const { result, rerender } = renderHook(
+      (props: { sessionId: number; initialTimes: { wMs: number; bMs: number } | null }) =>
+        useChessClock({
+          enabled: true,
+          baseMs: 180_000,
+          incMs: 0,
+          activeColor: 'w',
+          running: true,
+          sessionId: props.sessionId,
+          initialTimes: props.initialTimes,
+          onTimeout,
+          nowFn: () => now,
+        }),
+      {
+        initialProps: {
+          sessionId: 1,
+          initialTimes: null as { wMs: number; bMs: number } | null,
+        },
+      },
+    );
+
+    expect(result.current.times).toEqual({ wMs: 180_000, bMs: 180_000 });
+
+    rerender({
+      sessionId: 2,
+      initialTimes: { wMs: 4_000, bMs: 95_000 },
+    });
+
+    expect(result.current.times).toEqual({ wMs: 4_000, bMs: 95_000 });
+
+    act(() => {
+      now = 9_500;
+      vi.advanceTimersByTime(100);
+    });
+    expect(result.current.times.wMs).toBe(0);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+    expect(onTimeout).toHaveBeenCalledWith('w');
+  });
 });

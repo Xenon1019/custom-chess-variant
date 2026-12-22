@@ -79,14 +79,14 @@ export function NewGameModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-game-title"
-        className="w-full max-w-md rounded-lg border p-5 shadow-2xl"
+        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-lg border p-5 shadow-2xl"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -204,7 +204,7 @@ export function NewGameModal({
                       max={180}
                       value={customMinutes}
                       onChange={(e) => setCustomMinutes(Number(e.target.value))}
-                      className="font-mono-tabular w-16 rounded border px-2 py-1 text-xs"
+                      className="font-mono-tabular min-h-[44px] w-16 rounded border px-2 py-1 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
                       style={{
                         backgroundColor: 'var(--bg-app)',
                         borderColor: 'var(--border)',
@@ -220,7 +220,7 @@ export function NewGameModal({
                       max={60}
                       value={customIncSec}
                       onChange={(e) => setCustomIncSec(Number(e.target.value))}
-                      className="font-mono-tabular w-16 rounded border px-2 py-1 text-xs"
+                      className="font-mono-tabular min-h-[44px] w-16 rounded border px-2 py-1 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
                       style={{
                         backgroundColor: 'var(--bg-app)',
                         borderColor: 'var(--border)',
@@ -246,7 +246,7 @@ export function NewGameModal({
                         strength: e.target.value as StrengthPreset,
                       }))
                     }
-                    className="min-h-[38px] rounded border px-2 text-xs font-medium"
+                    className="min-h-[44px] rounded border px-2 text-xs font-medium lg:min-h-[38px]"
                     style={{
                       backgroundColor: 'var(--bg-elevated)',
                       borderColor: 'var(--border)',
@@ -270,7 +270,7 @@ export function NewGameModal({
                       evalMode: e.target.value as 'nnue' | 'hce',
                     }))
                   }
-                  className="min-h-[38px] rounded border px-2 text-xs font-medium"
+                  className="min-h-[44px] rounded border px-2 text-xs font-medium lg:min-h-[38px]"
                   style={{
                     backgroundColor: 'var(--bg-elevated)',
                     borderColor: 'var(--border)',
@@ -363,7 +363,7 @@ export function NewGameModal({
             <button
               type="button"
               onClick={handleConfirm}
-              className="min-h-[44px] rounded px-4 text-sm font-semibold text-white lg:min-h-[40px]"
+              className="min-h-[44px] rounded px-4 text-sm font-semibold text-white transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[40px]"
               style={{ backgroundColor: 'var(--accent)' }}
             >
               Start Game

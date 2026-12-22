@@ -6,6 +6,14 @@ import { BestMoveArrow } from './BestMoveArrow';
 import { PieceIcon } from './Pieces';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
+const PIECE_NAMES: Record<PieceDto['piece'], string> = {
+  p: 'Pawn',
+  n: 'Knight',
+  b: 'Bishop',
+  r: 'Rook',
+  q: 'Queen',
+  k: 'King',
+};
 
 export function squareToAlgebraic(sq: number): string {
   const file = sq & 7;
@@ -248,9 +256,13 @@ export function Board({
           type="button"
           data-square={algebraic}
           data-piece={piece ? `${piece.color}${piece.piece}` : undefined}
-          aria-label={piece ? `${algebraic} ${piece.color}${piece.piece}` : algebraic}
+          aria-label={
+            piece
+              ? `${algebraic} ${piece.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[piece.piece]}`
+              : algebraic
+          }
           onPointerDown={(e) => handleSquarePointerDown(e, sq)}
-          className="relative flex aspect-square w-full items-center justify-center p-0 select-none focus:outline-none"
+          className="relative flex aspect-square w-full items-center justify-center p-0 select-none focus:outline-none focus-visible:z-30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
           style={{
             backgroundColor: isLight ? theme.light : theme.dark,
             cursor: interactive && piece?.color === snapshot.sideToMove ? 'grab' : targetMove ? 'pointer' : 'default',
@@ -344,11 +356,12 @@ export function Board({
         ref={boardRef}
         role="grid"
         aria-label="Vanguard chessboard"
-        className="grid h-full w-full grid-cols-8 grid-rows-8 overflow-hidden rounded-[4px] border"
+        className="grid h-full w-full grid-cols-8 grid-rows-8 overflow-hidden rounded-none border-y shadow-[0_8px_28px_rgba(0,0,0,0.45)] sm:rounded-[4px] sm:border"
         style={{
           borderColor: 'var(--border)',
           touchAction: 'none',
         }}
+        onContextMenu={(e) => e.preventDefault()}
         onPointerMove={handleBoardPointerMove}
         onPointerUp={handleBoardPointerUp}
         onPointerCancel={handleBoardPointerCancel}

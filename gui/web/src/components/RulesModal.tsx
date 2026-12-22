@@ -41,14 +41,14 @@ export function RulesModal({ open, onClose }: RulesModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="vanguard-rules-title"
-        className="max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-lg border p-5 shadow-2xl"
+        className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-lg border p-5 shadow-2xl"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -89,7 +89,7 @@ export function RulesModal({ open, onClose }: RulesModalProps) {
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[44px] rounded px-4 text-xs font-semibold text-white lg:min-h-[38px]"
+            className="min-h-[44px] rounded px-4 text-xs font-semibold text-white transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[38px]"
             style={{ backgroundColor: 'var(--accent)' }}
           >
             Got it

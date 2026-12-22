@@ -8,7 +8,7 @@ Specification: [SPEC.md](SPEC.md) · Architecture: [ARCHITECTURE.md](ARCHITECTUR
 - [x] **Phase G1**: `gui/wasm/` (`vanguard-wasm`) crate (`inspect_position`, `parse_move_sequence`, `WasmSearcher`) + variant bridge tests + Node WASM parity smoke test
 - [x] **Phase G2**: Lock `gui/UI_DESIGN.md` (desktop & Android wireframes/themes + `gui/design/` mockups) -> `gui/web/` scaffold, `EngineAdapter`, Web Worker (`requestId` + fast-restart abort), interactive Board & Staunton SVGs
 - [x] **Phase G3**: Play vs Vanguard, Pass-and-Play, Analysis Mode (eval bar, best-move arrow, PV, FEN I/O), chess clocks, linear move history (`SAN`/`UCI`), Checkmate vs Stalemate-Loss vs Draw banners, Rules modal, keyboard shortcuts
-- [ ] **Phase G4**: Dark-first polish, 4 board themes, Web Audio SFX + mute toggle, `localStorage` persistence & recovery, Android portrait layout tuning
+- [x] **Phase G4**: Dark-first polish, 4 board themes, Web Audio SFX + mute toggle, `localStorage` persistence & recovery, Android portrait layout tuning
 - [ ] **Phase G5**: Offline PWA packaging (`vite-plugin-pwa`), `VITE_BASE` portability (`./` + subpath), app icons, static HTTPS deployment & offline verification
 
 ## Deferred GUI Backlog (Post-v1)

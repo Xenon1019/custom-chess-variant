@@ -49,8 +49,10 @@ export interface GameState {
   notation: NotationMode;
   flipped: boolean;
   themeId: BoardThemeId;
+  soundMuted: boolean;
   analysisRunning: boolean;
   terminationOverride: TerminationOverride;
+  restoredClockTimes: ClockTimes | null;
   gameSessionId: number;
 }
 

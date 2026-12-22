@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { classifyMoveSfx, playSfx } from './audio/sfx';
 import {
   createWasmEngineAdapter,
   type ColorCode,
@@ -24,6 +25,12 @@ import {
   parseUciSquares,
   resolveSideChoice,
 } from './state/gameReducer';
+import {
+  loadAndValidatePersistedGame,
+  loadPersistedSettings,
+  savePersistedGame,
+  savePersistedSettings,
+} from './state/persistence';
 import type {
   EffectiveOutcome,
   EngineConfig,
@@ -47,28 +54,34 @@ function parseStartFenMeta(fen: string): { fullmove: number; side: ColorCode } {
 }
 
 const MODE_TABS: Array<{ id: GameMode; label: string; shortLabel: string }> = [
-  { id: 'play_ai', label: 'Play vs Vanguard', shortLabel: 'vs AI' },
-  { id: 'pass_and_play', label: 'Pass & Play', shortLabel: 'Local' },
+  { id: 'play_ai', label: 'Play vs Vanguard', shortLabel: 'Play' },
+  { id: 'pass_and_play', label: 'Pass & Play', shortLabel: '2P' },
   { id: 'analysis', label: 'Analysis', shortLabel: 'Analyze' },
 ];
 
 export function App({ adapter: injectedAdapter }: AppProps = {}) {
   const adapterRef = useRef<EngineAdapter | null>(null);
+  const hydratedRef = useRef(false);
   const [adapterReady, setAdapterReady] = useState(false);
   const [initError, setInitError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [newGameOpen, setNewGameOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('moves');
 
   const [state, dispatch] = useReducer(gameReducer, undefined, () =>
-    createInitialGameState(''),
+    createInitialGameState('', loadPersistedSettings()),
   );
+
+  const soundMutedRef = useRef(state.soundMuted);
+  soundMutedRef.current = state.soundMuted;
 
   // Initialize EngineAdapter once (use injected adapter when provided for tests).
   useEffect(() => {
     const adapter = injectedAdapter ?? createWasmEngineAdapter();
     adapterRef.current = adapter;
+    hydratedRef.current = false;
     setAdapterReady(false);
     setInitError(null);
     let active = true;
@@ -79,8 +92,29 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         if (!active) {
           return;
         }
-        const startFen = adapter.startposFen();
-        dispatch({ type: 'INIT_STARTPOS', startFen });
+        const { game, recoveredFromCorruption } = loadAndValidatePersistedGame(adapter);
+        if (game) {
+          dispatch({
+            type: 'HYDRATE_GAME',
+            mode: game.mode,
+            startFen: game.startFen,
+            moves: game.moves,
+            viewPly: game.viewPly,
+            humanColor: game.humanColor,
+            flipped: game.flipped,
+            terminationOverride: game.terminationOverride,
+            clockTimes: game.clockTimes ?? null,
+          });
+        } else {
+          const startFen = adapter.startposFen();
+          dispatch({ type: 'INIT_STARTPOS', startFen });
+        }
+        if (recoveredFromCorruption) {
+          setRecoveryNotice('Saved game could not be restored and was reset to start position.');
+        } else {
+          setRecoveryNotice(null);
+        }
+        hydratedRef.current = true;
         setAdapterReady(true);
       })
       .catch((err: unknown) => {
@@ -151,26 +185,138 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
 
   const startMeta = useMemo(() => parseStartFenMeta(state.startFen), [state.startFen]);
   const isLiveTerminal = liveOutcome.kind !== 'ongoing';
-  const isTimed = state.mode !== 'analysis' && state.timeControl.baseMs > 0;
+  const hasTimeControl = state.timeControl.baseMs > 0;
+  const isTimed = state.mode !== 'analysis' && hasTimeControl;
   const gameStarted =
     state.moves.length > 0 || (state.mode === 'play_ai' && startMeta.side !== state.humanColor);
   const clockRunning = adapterReady && isTimed && !isLiveTerminal && gameStarted;
 
   const handleTimeout = useCallback((loser: ColorCode) => {
     adapterRef.current?.cancelSearch();
+    playSfx('game_over', soundMutedRef.current);
     dispatch({ type: 'FLAG_TIMEOUT', loser });
   }, []);
 
   const clock = useChessClock({
-    enabled: isTimed,
+    enabled: hasTimeControl,
     baseMs: state.timeControl.baseMs,
     incMs: state.timeControl.incMs,
     activeColor: liveSnapshot?.sideToMove ?? 'w',
     running: clockRunning,
     sessionId: state.gameSessionId,
+    initialTimes: state.restoredClockTimes,
     timedOut: state.terminationOverride?.kind === 'timeout',
     onTimeout: handleTimeout,
   });
+
+  // Persist user settings once hydration completes.
+  useEffect(() => {
+    if (!hydratedRef.current) {
+      return;
+    }
+    savePersistedSettings({
+      themeId: state.themeId,
+      notation: state.notation,
+      soundMuted: state.soundMuted,
+      engineConfig: state.engineConfig,
+      timeControl: state.timeControl,
+      sideChoice: state.sideChoice,
+    });
+  }, [
+    adapterReady,
+    state.themeId,
+    state.notation,
+    state.soundMuted,
+    state.engineConfig,
+    state.timeControl,
+    state.sideChoice,
+  ]);
+
+  // Persist active game state (never before hydration finishes to avoid erasing saved games).
+  const getClockRemainingTimes = clock.getRemainingTimes;
+  useEffect(() => {
+    if (!hydratedRef.current || !adapterReady || !state.startFen) {
+      return;
+    }
+    savePersistedGame({
+      mode: state.mode,
+      startFen: state.startFen,
+      moves: state.moves,
+      viewPly: state.viewPly,
+      humanColor: state.humanColor,
+      flipped: state.flipped,
+      terminationOverride: state.terminationOverride,
+      clockTimes: hasTimeControl ? getClockRemainingTimes() : undefined,
+    });
+  }, [
+    adapterReady,
+    state.gameSessionId,
+    state.mode,
+    state.startFen,
+    state.moves,
+    state.viewPly,
+    state.humanColor,
+    state.flipped,
+    state.terminationOverride,
+    hasTimeControl,
+    getClockRemainingTimes,
+  ]);
+
+  // Flush latest clock remaining times when hiding or closing the page.
+  const latestPersistRef = useRef({
+    adapterReady,
+    mode: state.mode,
+    startFen: state.startFen,
+    moves: state.moves,
+    viewPly: state.viewPly,
+    humanColor: state.humanColor,
+    flipped: state.flipped,
+    terminationOverride: state.terminationOverride,
+    hasTimeControl,
+    getRemainingTimes: clock.getRemainingTimes,
+  });
+  latestPersistRef.current = {
+    adapterReady,
+    mode: state.mode,
+    startFen: state.startFen,
+    moves: state.moves,
+    viewPly: state.viewPly,
+    humanColor: state.humanColor,
+    flipped: state.flipped,
+    terminationOverride: state.terminationOverride,
+    hasTimeControl,
+    getRemainingTimes: clock.getRemainingTimes,
+  };
+
+  useEffect(() => {
+    const flush = () => {
+      const snap = latestPersistRef.current;
+      if (!hydratedRef.current || !snap.adapterReady || !snap.startFen) {
+        return;
+      }
+      savePersistedGame({
+        mode: snap.mode,
+        startFen: snap.startFen,
+        moves: snap.moves,
+        viewPly: snap.viewPly,
+        humanColor: snap.humanColor,
+        flipped: snap.flipped,
+        terminationOverride: snap.terminationOverride,
+        clockTimes: snap.hasTimeControl ? snap.getRemainingTimes() : undefined,
+      });
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flush();
+      }
+    };
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   const handleEngineMove = useCallback(
     (uci: string) => {
@@ -187,13 +333,14 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       const nextMoves = [...state.moves, uci];
       try {
         // Validate via vanguard-wasm before mutating timeline.
-        adapter.inspectPosition(state.startFen, nextMoves);
+        const nextSnap = adapter.inspectPosition(state.startFen, nextMoves);
         if (isTimed) {
           const { timedOut } = clock.commitMove(mover);
           if (timedOut) {
             return;
           }
         }
+        playSfx(classifyMoveSfx(liveSnapshot, nextSnap, uci), soundMutedRef.current);
         dispatch({ type: 'PLAY_MOVE', uci });
         setActionError(null);
       } catch (err: unknown) {
@@ -231,13 +378,14 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       const baseMoves = state.moves.slice(0, state.viewPly);
       const nextMoves = [...baseMoves, uci];
       try {
-        adapter.inspectPosition(state.startFen, nextMoves);
+        const nextSnap = adapter.inspectPosition(state.startFen, nextMoves);
         if (isTimed && state.viewPly === state.moves.length && !isLiveTerminal) {
           const { timedOut } = clock.commitMove(viewSnapshot.sideToMove);
           if (timedOut) {
             return;
           }
         }
+        playSfx(classifyMoveSfx(viewSnapshot, nextSnap, uci), soundMutedRef.current);
         dispatch({ type: 'PLAY_MOVE', uci });
         setActionError(null);
       } catch (err: unknown) {
@@ -286,6 +434,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     engine.cancelNow();
     const loser =
       state.mode === 'play_ai' ? state.humanColor : liveSnapshot.sideToMove;
+    playSfx('game_over', soundMutedRef.current);
     dispatch({ type: 'RESIGN', loser });
   }, [isLiveTerminal, liveSnapshot, state.mode, state.humanColor, engine]);
 
@@ -412,12 +561,27 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       style={{ backgroundColor: 'var(--bg-app)', color: 'var(--text-primary)' }}
     >
       <header
-        className="border-b px-3 py-2 sm:px-4"
+        className="border-b px-2 py-1.5 sm:px-4 sm:py-2"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
-        <div className="mx-auto flex max-w-[1160px] flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            <span className="text-sm font-bold tracking-widest sm:text-base">VANGUARD</span>
+        <div className="mx-auto flex max-w-[1160px] items-center justify-between gap-1.5 sm:gap-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <div className="flex shrink-0 items-center gap-1.5">
+              <svg
+                viewBox="0 0 16 16"
+                className="h-4 w-4 shrink-0 rounded-[2px] border sm:h-5 sm:w-5"
+                style={{ borderColor: 'var(--border)' }}
+                aria-hidden="true"
+              >
+                <rect x="0" y="0" width="8" height="8" fill="#ece9e4" />
+                <rect x="8" y="0" width="8" height="8" fill="#4f8f5b" />
+                <rect x="0" y="8" width="8" height="8" fill="#4f8f5b" />
+                <rect x="8" y="8" width="8" height="8" fill="#ece9e4" />
+              </svg>
+              <span className="hidden text-sm font-bold tracking-widest sm:inline sm:text-base">
+                VANGUARD
+              </span>
+            </div>
             <nav
               className="flex overflow-hidden rounded border"
               style={{ borderColor: 'var(--border)' }}
@@ -429,9 +593,10 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                   <button
                     key={tab.id}
                     type="button"
+                    aria-label={tab.label}
                     aria-pressed={active}
                     onClick={() => handleSetMode(tab.id)}
-                    className="min-h-[44px] px-2.5 text-xs font-semibold transition-colors lg:min-h-[34px] lg:px-3"
+                    className="min-h-[44px] px-2.5 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] lg:min-h-[34px] lg:px-3"
                     style={{
                       backgroundColor: active ? 'var(--accent)' : 'var(--bg-elevated)',
                       color: active ? '#ffffff' : 'var(--text-muted)',
@@ -445,36 +610,74 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
+              aria-label={state.soundMuted ? 'Unmute sound' : 'Mute sound'}
+              aria-pressed={state.soundMuted}
+              title={state.soundMuted ? 'Sound muted' : 'Sound on'}
+              onClick={() => dispatch({ type: 'TOGGLE_SOUND' })}
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded border transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[34px] lg:min-w-[34px]"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border)',
+                color: state.soundMuted ? 'var(--text-muted)' : 'var(--text-primary)',
+              }}
+            >
+              {state.soundMuted ? (
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                  <line x1="23" y1="9" x2="17" y2="15" />
+                  <line x1="17" y1="9" x2="23" y2="15" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                </svg>
+              )}
+            </button>
+            <button
+              type="button"
+              aria-label="Rules"
               onClick={() => setRulesOpen(true)}
-              className="min-h-[44px] rounded border px-3 text-xs font-semibold transition-colors lg:min-h-[34px]"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded border px-2 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:px-3 lg:min-h-[34px] lg:min-w-0"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
                 borderColor: 'var(--border)',
                 color: 'var(--text-primary)',
               }}
             >
-              Rules
+              <svg viewBox="0 0 24 24" className="h-4 w-4 sm:hidden" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10" />
+                <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                <line x1="12" y1="17" x2="12.01" y2="17" />
+              </svg>
+              <span className="hidden sm:inline">Rules</span>
             </button>
             <button
               type="button"
+              aria-label="New Game"
               onClick={handleQuickNewGame}
-              className="min-h-[44px] rounded px-3 text-xs font-semibold text-white transition-colors lg:min-h-[34px]"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded px-2 text-xs font-semibold text-white transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] sm:px-3 lg:min-h-[34px] lg:min-w-0"
               style={{ backgroundColor: 'var(--accent)' }}
             >
-              New Game
+              <svg viewBox="0 0 24 24" className="h-4 w-4 sm:hidden" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+              <span className="hidden sm:inline">New Game</span>
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto grid max-w-[1160px] grid-cols-1 gap-3 p-2.5 sm:p-4 lg:grid-cols-[minmax(0,680px)_360px] lg:justify-center lg:gap-6 lg:p-6">
+      <main className="safe-pb mx-auto grid max-w-[1160px] grid-cols-1 gap-2.5 px-0 pt-2 sm:gap-3 sm:p-4 lg:grid-cols-[minmax(0,680px)_360px] lg:justify-center lg:gap-6 lg:p-5">
         {/* Left Column: EvalBar (Analysis Mode only) + PlayerBars + Square Board */}
-        <section className="mx-auto flex w-full max-w-[680px] flex-col gap-2">
+        <section className="mx-auto flex w-full max-w-[680px] flex-col gap-1.5 sm:gap-2">
           {isAnalysisMode && (
-            <div className="sm:hidden">
+            <div className="px-2.5 sm:hidden">
               <EvalBar
                 scoreCp={engine.whiteScoreCp}
                 mateMoves={engine.whiteMateMoves}
@@ -498,26 +701,28 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               </div>
             )}
 
-            <div className="flex min-w-0 flex-1 flex-col gap-2">
-              <PlayerBar
-                label={labelForColor(topColor)}
-                color={topColor}
-                isActiveTurn={
-                  displayedOutcome.kind === 'ongoing' && activeTurnColor === topColor
-                }
-                thinking={
-                  state.mode === 'play_ai' &&
-                  engine.engineThinking &&
-                  topColor !== state.humanColor
-                }
-                clockMs={clockMsFor(topColor)}
-                lowTime={isTimed && !isLiveTerminal && (clockMsFor(topColor) ?? Infinity) < 10_000}
-              />
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:gap-2">
+              <div className="px-2.5 sm:px-0">
+                <PlayerBar
+                  label={labelForColor(topColor)}
+                  color={topColor}
+                  isActiveTurn={
+                    displayedOutcome.kind === 'ongoing' && activeTurnColor === topColor
+                  }
+                  thinking={
+                    state.mode === 'play_ai' &&
+                    engine.engineThinking &&
+                    topColor !== state.humanColor
+                  }
+                  clockMs={clockMsFor(topColor)}
+                  lowTime={isTimed && !isLiveTerminal && (clockMsFor(topColor) ?? Infinity) < 10_000}
+                />
+              </div>
 
-              <div className="mx-auto w-full max-w-[640px]">
+              <div className="mx-auto w-full sm:max-w-[640px] lg:max-w-[min(70dvh,640px)]">
                 {initError && (
                   <div
-                    className="rounded border p-4 text-sm"
+                    className="mx-2.5 rounded border p-4 text-sm sm:mx-0"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
                       borderColor: 'var(--status-mate)',
@@ -530,7 +735,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
 
                 {!adapterReady && !initError && (
                   <div
-                    className="flex aspect-square w-full items-center justify-center rounded border text-sm"
+                    className="flex aspect-square w-full items-center justify-center border-y text-sm sm:rounded sm:border"
                     style={{
                       backgroundColor: 'var(--bg-surface)',
                       borderColor: 'var(--border)',
@@ -554,31 +759,33 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                 )}
               </div>
 
-              <PlayerBar
-                label={labelForColor(bottomColor)}
-                color={bottomColor}
-                isActiveTurn={
-                  displayedOutcome.kind === 'ongoing' && activeTurnColor === bottomColor
-                }
-                thinking={
-                  state.mode === 'play_ai' &&
-                  engine.engineThinking &&
-                  bottomColor !== state.humanColor
-                }
-                clockMs={clockMsFor(bottomColor)}
-                lowTime={isTimed && !isLiveTerminal && (clockMsFor(bottomColor) ?? Infinity) < 10_000}
-              />
+              <div className="px-2.5 sm:px-0">
+                <PlayerBar
+                  label={labelForColor(bottomColor)}
+                  color={bottomColor}
+                  isActiveTurn={
+                    displayedOutcome.kind === 'ongoing' && activeTurnColor === bottomColor
+                  }
+                  thinking={
+                    state.mode === 'play_ai' &&
+                    engine.engineThinking &&
+                    bottomColor !== state.humanColor
+                  }
+                  clockMs={clockMsFor(bottomColor)}
+                  lowTime={isTimed && !isLiveTerminal && (clockMsFor(bottomColor) ?? Infinity) < 10_000}
+                />
+              </div>
             </div>
           </div>
 
           {/* Mobile thumb-friendly quick transport bar */}
-          <div className="grid grid-cols-6 gap-1 lg:hidden">
+          <div className="grid grid-cols-6 gap-1 px-2.5 sm:px-0 lg:hidden">
             <button
               type="button"
               disabled={state.viewPly <= 0}
               onClick={handleJumpStart}
               aria-label="First move"
-              className="min-h-[44px] rounded border text-sm font-semibold disabled:opacity-35"
+              className="min-h-[44px] rounded border text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-35"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -592,7 +799,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               disabled={state.viewPly <= 0}
               onClick={() => handleStepPly(-1)}
               aria-label="Back one move"
-              className="min-h-[44px] rounded border text-sm font-semibold disabled:opacity-35"
+              className="min-h-[44px] rounded border text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-35"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -606,7 +813,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               disabled={state.viewPly >= state.moves.length}
               onClick={() => handleStepPly(1)}
               aria-label="Forward one move"
-              className="min-h-[44px] rounded border text-sm font-semibold disabled:opacity-35"
+              className="min-h-[44px] rounded border text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-35"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -620,7 +827,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               disabled={state.viewPly >= state.moves.length}
               onClick={handleJumpEnd}
               aria-label="Latest move"
-              className="min-h-[44px] rounded border text-sm font-semibold disabled:opacity-35"
+              className="min-h-[44px] rounded border text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-35"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -633,7 +840,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               type="button"
               disabled={!canUndo}
               onClick={handleUndo}
-              className="min-h-[44px] rounded border text-xs font-semibold disabled:opacity-35"
+              className="min-h-[44px] rounded border text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-35"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -645,7 +852,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             <button
               type="button"
               onClick={() => dispatch({ type: 'FLIP_BOARD' })}
-              className="min-h-[44px] rounded border text-xs font-semibold"
+              className="min-h-[44px] rounded border text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -658,8 +865,31 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         </section>
 
         {/* Right Column (Desktop full stack / Mobile tabbed panel) */}
-        <aside className="flex flex-col gap-3">
+        <aside className="flex flex-col gap-3 px-2.5 sm:px-0">
           <GameStatusBanner outcome={displayedOutcome} />
+
+          {recoveryNotice && (
+            <div
+              role="note"
+              className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--status-stalemate)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <span>{recoveryNotice}</span>
+              <button
+                type="button"
+                aria-label="Dismiss notice"
+                onClick={() => setRecoveryNotice(null)}
+                className="min-h-[44px] min-w-[44px] shrink-0 rounded text-sm leading-none hover:brightness-125 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[32px] lg:min-w-[32px]"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                &times;
+              </button>
+            </div>
+          )}
 
           {isAnalysisMode && (
             <AnalysisPanel
@@ -695,7 +925,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
 
           {/* Mobile Tab Bar */}
           <div
-            className="grid grid-cols-3 overflow-hidden rounded-md border lg:hidden"
+            className="grid grid-cols-3 border-b lg:hidden"
             style={{ borderColor: 'var(--border)' }}
             role="tablist"
             aria-label="Game panels"
@@ -713,10 +943,11 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                 role="tab"
                 aria-selected={mobileTab === tab.id}
                 onClick={() => setMobileTab(tab.id)}
-                className="min-h-[44px] text-xs font-semibold"
+                className="min-h-[44px] border-b-2 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
                 style={{
-                  backgroundColor:
-                    mobileTab === tab.id ? 'var(--bg-elevated)' : 'var(--bg-surface)',
+                  backgroundColor: 'transparent',
+                  borderBottomColor:
+                    mobileTab === tab.id ? 'var(--accent)' : 'transparent',
                   color:
                     mobileTab === tab.id ? 'var(--text-primary)' : 'var(--text-muted)',
                 }}
@@ -751,7 +982,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               type="button"
               disabled={!canUndo}
               onClick={handleUndo}
-              className="min-h-[38px] rounded border px-3 text-xs font-semibold disabled:opacity-40"
+              className="min-h-[38px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-40"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -763,7 +994,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             <button
               type="button"
               onClick={() => dispatch({ type: 'FLIP_BOARD' })}
-              className="min-h-[38px] rounded border px-3 text-xs font-semibold"
+              className="min-h-[38px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -775,7 +1006,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             <button
               type="button"
               onClick={handleQuickNewGame}
-              className="min-h-[38px] rounded px-3 text-xs font-semibold text-white"
+              className="min-h-[38px] rounded px-3 text-xs font-semibold text-white transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               style={{ backgroundColor: 'var(--accent)' }}
             >
               New Game
@@ -784,7 +1015,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               type="button"
               disabled={!canResign}
               onClick={handleResign}
-              className="min-h-[38px] rounded border px-3 text-xs font-semibold disabled:opacity-40"
+              className="min-h-[38px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-40"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border)',
@@ -806,8 +1037,10 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             <GameSettingsPanel
               mode={state.mode}
               themeId={state.themeId}
+              soundMuted={state.soundMuted}
               engineConfig={state.engineConfig}
               onChangeTheme={(themeId) => dispatch({ type: 'SET_THEME', themeId })}
+              onToggleSound={() => dispatch({ type: 'TOGGLE_SOUND' })}
               onUpdateEngineConfig={(patch) =>
                 dispatch({ type: 'UPDATE_ENGINE_CONFIG', patch })
               }

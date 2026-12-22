@@ -110,8 +110,9 @@ export function MoveList({
             <button
               key={mode}
               type="button"
+              aria-pressed={notation === mode}
               onClick={() => onToggleNotation(mode)}
-              className="min-h-[44px] px-2.5 uppercase transition-colors lg:min-h-[28px] lg:px-2"
+              className="min-h-[44px] px-2.5 uppercase transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] lg:min-h-[28px] lg:px-2"
               style={{
                 backgroundColor:
                   notation === mode ? 'var(--accent)' : 'var(--bg-elevated)',
@@ -147,7 +148,9 @@ export function MoveList({
                         type="button"
                         onClick={() => onJumpToPly(row.whitePly!)}
                         aria-current={viewPly === row.whitePly ? 'step' : undefined}
-                        className="font-mono-tabular w-full rounded px-2 py-1 text-left text-xs font-medium transition-colors"
+                        className={`font-mono-tabular min-h-[34px] w-full rounded px-2 py-1 text-left text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-0 ${
+                          viewPly === row.whitePly ? '' : 'hover:bg-[var(--bg-elevated)]'
+                        }`}
                         style={{
                           backgroundColor:
                             viewPly === row.whitePly ? 'var(--accent)' : 'transparent',
@@ -173,7 +176,9 @@ export function MoveList({
                         type="button"
                         onClick={() => onJumpToPly(row.blackPly!)}
                         aria-current={viewPly === row.blackPly ? 'step' : undefined}
-                        className="font-mono-tabular w-full rounded px-2 py-1 text-left text-xs font-medium transition-colors"
+                        className={`font-mono-tabular min-h-[34px] w-full rounded px-2 py-1 text-left text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-0 ${
+                          viewPly === row.blackPly ? '' : 'hover:bg-[var(--bg-elevated)]'
+                        }`}
                         style={{
                           backgroundColor:
                             viewPly === row.blackPly ? 'var(--accent)' : 'transparent',
@@ -202,7 +207,7 @@ export function MoveList({
             disabled={viewPly <= 0}
             onClick={onJumpStart}
             aria-label="First position"
-            className="min-h-[40px] text-sm font-semibold transition-colors disabled:opacity-35"
+            className="min-h-[40px] text-sm font-semibold transition-colors hover:bg-[var(--bg-elevated)] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] disabled:opacity-35 disabled:hover:bg-transparent"
             style={{ color: 'var(--text-primary)' }}
           >
             |&lt;
@@ -212,7 +217,7 @@ export function MoveList({
             disabled={viewPly <= 0}
             onClick={() => onStep(-1)}
             aria-label="Previous move"
-            className="min-h-[40px] border-l text-sm font-semibold transition-colors disabled:opacity-35"
+            className="min-h-[40px] border-l text-sm font-semibold transition-colors hover:bg-[var(--bg-elevated)] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] disabled:opacity-35 disabled:hover:bg-transparent"
             style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
             &lt;
@@ -222,7 +227,7 @@ export function MoveList({
             disabled={viewPly >= totalPlies}
             onClick={() => onStep(1)}
             aria-label="Next move"
-            className="min-h-[40px] border-l text-sm font-semibold transition-colors disabled:opacity-35"
+            className="min-h-[40px] border-l text-sm font-semibold transition-colors hover:bg-[var(--bg-elevated)] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] disabled:opacity-35 disabled:hover:bg-transparent"
             style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
             &gt;
@@ -232,7 +237,7 @@ export function MoveList({
             disabled={viewPly >= totalPlies}
             onClick={onJumpEnd}
             aria-label="Latest position"
-            className="min-h-[40px] border-l text-sm font-semibold transition-colors disabled:opacity-35"
+            className="min-h-[40px] border-l text-sm font-semibold transition-colors hover:bg-[var(--bg-elevated)] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] disabled:opacity-35 disabled:hover:bg-transparent"
             style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
           >
             &gt;|

@@ -153,9 +153,15 @@ export function FenMoveIO({
             type="text"
             value={fenInput}
             onChange={(e) => setFenInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && adapter) {
+                e.preventDefault();
+                handleLoadFen();
+              }
+            }}
             placeholder="Paste FEN to load..."
             aria-label="Load FEN input"
-            className="font-mono-tabular min-w-0 flex-1 rounded border px-2 py-1.5 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            className="font-mono-tabular min-h-[44px] min-w-0 flex-1 rounded border px-2 py-1.5 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
             style={{
               backgroundColor: 'var(--bg-app)',
               borderColor: 'var(--border)',
@@ -166,7 +172,7 @@ export function FenMoveIO({
             type="button"
             disabled={!adapter}
             onClick={handleLoadFen}
-            className="min-h-[44px] shrink-0 rounded border px-3 text-xs font-semibold disabled:opacity-40 lg:min-h-[36px] lg:px-2.5"
+            className="min-h-[44px] shrink-0 rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-40 lg:min-h-[36px] lg:px-2.5"
             style={{
               backgroundColor: 'var(--bg-elevated)',
               borderColor: 'var(--border)',
@@ -198,9 +204,15 @@ export function FenMoveIO({
             type="text"
             value={movesInput}
             onChange={(e) => setMovesInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && adapter) {
+                e.preventDefault();
+                handleLoadMoves();
+              }
+            }}
             placeholder="Paste SAN or UCI moves..."
             aria-label="Load move list input"
-            className="font-mono-tabular min-w-0 flex-1 rounded border px-2 py-1.5 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+            className="font-mono-tabular min-h-[44px] min-w-0 flex-1 rounded border px-2 py-1.5 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
             style={{
               backgroundColor: 'var(--bg-app)',
               borderColor: 'var(--border)',
@@ -211,7 +223,7 @@ export function FenMoveIO({
             type="button"
             disabled={!adapter}
             onClick={handleLoadMoves}
-            className="min-h-[44px] shrink-0 rounded border px-3 text-xs font-semibold disabled:opacity-40 lg:min-h-[36px] lg:px-2.5"
+            className="min-h-[44px] shrink-0 rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-40 lg:min-h-[36px] lg:px-2.5"
             style={{
               backgroundColor: 'var(--bg-elevated)',
               borderColor: 'var(--border)',

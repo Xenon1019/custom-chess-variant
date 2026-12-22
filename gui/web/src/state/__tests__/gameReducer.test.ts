@@ -142,4 +142,57 @@ describe('gameReducer', () => {
     state = gameReducer(state, { type: 'SET_MODE', mode: 'play_ai' });
     expect(state.terminationOverride).toEqual({ kind: 'resign', winner: 'b' });
   });
+
+  it('handles sound mute toggles, initial persisted settings, HYDRATE_GAME, and clears restoredClockTimes', () => {
+    let state = createInitialGameState(START_FEN, {
+      version: 1,
+      themeId: 'walnut',
+      notation: 'uci',
+      soundMuted: true,
+    });
+    expect(state.themeId).toBe('walnut');
+    expect(state.notation).toBe('uci');
+    expect(state.soundMuted).toBe(true);
+
+    state = gameReducer(state, { type: 'TOGGLE_SOUND' });
+    expect(state.soundMuted).toBe(false);
+    state = gameReducer(state, { type: 'SET_SOUND_MUTED', muted: true });
+    expect(state.soundMuted).toBe(true);
+
+    const prevSession = state.gameSessionId;
+    state = gameReducer(state, {
+      type: 'HYDRATE_GAME',
+      mode: 'analysis',
+      startFen: START_FEN,
+      moves: ['d2d3', 'd7d6'],
+      viewPly: 10,
+      humanColor: 'b',
+      flipped: true,
+      terminationOverride: null,
+      clockTimes: { wMs: 120_000, bMs: 110_000 },
+    });
+    expect(state.mode).toBe('analysis');
+    expect(state.analysisRunning).toBe(true);
+    expect(state.viewPly).toBe(2);
+    expect(state.flipped).toBe(true);
+    expect(state.restoredClockTimes).toEqual({ wMs: 120_000, bMs: 110_000 });
+    expect(state.gameSessionId).toBe(prevSession + 1);
+
+    state = gameReducer(state, { type: 'NEW_GAME' });
+    expect(state.restoredClockTimes).toBeNull();
+
+    state = gameReducer(state, {
+      type: 'HYDRATE_GAME',
+      mode: 'play_ai',
+      startFen: START_FEN,
+      moves: ['d2d3'],
+      viewPly: 1,
+      humanColor: 'w',
+      flipped: false,
+      terminationOverride: null,
+      clockTimes: { wMs: 90_000, bMs: 90_000 },
+    });
+    state = gameReducer(state, { type: 'LOAD_POSITION', startFen: START_FEN });
+    expect(state.restoredClockTimes).toBeNull();
+  });
 });

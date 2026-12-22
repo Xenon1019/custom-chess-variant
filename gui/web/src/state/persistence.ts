@@ -1,0 +1,389 @@
+import type { ColorCode, EngineAdapter } from '../engine';
+import type { BoardThemeId } from '../theme/boardThemes';
+import { clampDepth, clampMovetimeMs } from './gameReducer';
+import type {
+  ClockTimes,
+  EngineConfig,
+  GameMode,
+  NotationMode,
+  SideChoice,
+  StrengthPreset,
+  TerminationOverride,
+  TimeControlConfig,
+  TimeControlPresetId,
+} from './gameTypes';
+
+export const PERSISTENCE_VERSION = 1;
+export const SETTINGS_STORAGE_KEY = 'vanguard.gui.settings.v1';
+export const GAME_STORAGE_KEY = 'vanguard.gui.game.v1';
+
+export interface PersistedSettingsV1 {
+  version: 1;
+  themeId: BoardThemeId;
+  notation: NotationMode;
+  soundMuted: boolean;
+  engineConfig: EngineConfig;
+  timeControl: TimeControlConfig;
+  sideChoice: SideChoice;
+}
+
+export interface PersistedGameV1 {
+  version: 1;
+  mode: GameMode;
+  startFen: string;
+  moves: string[];
+  viewPly: number;
+  humanColor: ColorCode;
+  flipped: boolean;
+  terminationOverride: TerminationOverride;
+  clockTimes?: ClockTimes;
+  savedAt: number;
+}
+
+export interface ValidatedPersistedGame {
+  mode: GameMode;
+  startFen: string;
+  moves: string[];
+  viewPly: number;
+  humanColor: ColorCode;
+  flipped: boolean;
+  terminationOverride: TerminationOverride;
+  clockTimes?: ClockTimes;
+}
+
+const VALID_THEME_IDS: ReadonlySet<string> = new Set<BoardThemeId>([
+  'slate',
+  'walnut',
+  'forest',
+  'classic',
+]);
+const VALID_NOTATIONS: ReadonlySet<string> = new Set<NotationMode>(['san', 'uci']);
+const VALID_SIDE_CHOICES: ReadonlySet<string> = new Set<SideChoice>(['w', 'b', 'random']);
+const VALID_GAME_MODES: ReadonlySet<string> = new Set<GameMode>([
+  'play_ai',
+  'pass_and_play',
+  'analysis',
+]);
+const VALID_STRENGTHS: ReadonlySet<string> = new Set<StrengthPreset>([
+  'fast',
+  'medium',
+  'strong',
+  'custom',
+]);
+const VALID_TIME_PRESETS: ReadonlySet<string> = new Set<TimeControlPresetId>([
+  'unlimited',
+  '3+2',
+  '5+0',
+  '10+5',
+  'custom',
+]);
+
+function resolveStorage(storage?: Storage | null): Storage | null {
+  if (storage !== undefined) {
+    return storage;
+  }
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function safeGetItem(key: string, storage?: Storage | null): string | null {
+  const s = resolveStorage(storage);
+  if (!s) {
+    return null;
+  }
+  try {
+    return s.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetItem(key: string, value: string, storage?: Storage | null): void {
+  const s = resolveStorage(storage);
+  if (!s) {
+    return;
+  }
+  try {
+    s.setItem(key, value);
+  } catch {
+    // Ignore private mode / quota errors.
+  }
+}
+
+function safeRemoveItem(key: string, storage?: Storage | null): void {
+  const s = resolveStorage(storage);
+  if (!s) {
+    return;
+  }
+  try {
+    s.removeItem(key);
+  } catch {
+    // Ignore storage removal errors.
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isColorCode(value: unknown): value is ColorCode {
+  return value === 'w' || value === 'b';
+}
+
+function sanitizeEngineConfig(raw: unknown): EngineConfig | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const strength =
+    typeof raw.strength === 'string' && VALID_STRENGTHS.has(raw.strength)
+      ? (raw.strength as StrengthPreset)
+      : 'medium';
+  const customLimitMode =
+    raw.customLimitMode === 'movetime' ? 'movetime' : 'depth';
+  const evalMode = raw.evalMode === 'hce' ? 'hce' : 'nnue';
+  const customDepth =
+    typeof raw.customDepth === 'number' ? clampDepth(raw.customDepth) : 6;
+  const customMovetimeMs =
+    typeof raw.customMovetimeMs === 'number'
+      ? clampMovetimeMs(raw.customMovetimeMs)
+      : 1000;
+
+  return {
+    strength,
+    customLimitMode,
+    customDepth,
+    customMovetimeMs,
+    evalMode,
+  };
+}
+
+function sanitizeTimeControl(raw: unknown): TimeControlConfig | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  if (typeof raw.preset !== 'string' || !VALID_TIME_PRESETS.has(raw.preset)) {
+    return undefined;
+  }
+  if (
+    typeof raw.baseMs !== 'number' ||
+    !Number.isFinite(raw.baseMs) ||
+    raw.baseMs < 0
+  ) {
+    return undefined;
+  }
+  if (
+    typeof raw.incMs !== 'number' ||
+    !Number.isFinite(raw.incMs) ||
+    raw.incMs < 0
+  ) {
+    return undefined;
+  }
+  return {
+    preset: raw.preset as TimeControlPresetId,
+    baseMs: Math.round(raw.baseMs),
+    incMs: Math.round(raw.incMs),
+  };
+}
+
+function sanitizeTerminationOverride(
+  raw: unknown,
+): { ok: true; value: TerminationOverride } | { ok: false } {
+  if (raw === null || raw === undefined) {
+    return { ok: true, value: null };
+  }
+  if (
+    isRecord(raw) &&
+    (raw.kind === 'resign' || raw.kind === 'timeout') &&
+    isColorCode(raw.winner)
+  ) {
+    return { ok: true, value: { kind: raw.kind, winner: raw.winner } };
+  }
+  return { ok: false };
+}
+
+function sanitizeClockTimes(raw: unknown): ClockTimes | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  if (
+    typeof raw.wMs !== 'number' ||
+    !Number.isFinite(raw.wMs) ||
+    raw.wMs < 0 ||
+    typeof raw.bMs !== 'number' ||
+    !Number.isFinite(raw.bMs) ||
+    raw.bMs < 0
+  ) {
+    return undefined;
+  }
+  return {
+    wMs: raw.wMs,
+    bMs: raw.bMs,
+  };
+}
+
+export function loadPersistedSettings(
+  storage?: Storage | null,
+): Partial<PersistedSettingsV1> | null {
+  const rawText = safeGetItem(SETTINGS_STORAGE_KEY, storage);
+  if (rawText === null) {
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    safeRemoveItem(SETTINGS_STORAGE_KEY, storage);
+    return null;
+  }
+
+  if (!isRecord(parsed) || parsed.version !== PERSISTENCE_VERSION) {
+    safeRemoveItem(SETTINGS_STORAGE_KEY, storage);
+    return null;
+  }
+
+  const out: Partial<PersistedSettingsV1> = { version: PERSISTENCE_VERSION };
+
+  if (typeof parsed.themeId === 'string' && VALID_THEME_IDS.has(parsed.themeId)) {
+    out.themeId = parsed.themeId as BoardThemeId;
+  }
+  if (typeof parsed.notation === 'string' && VALID_NOTATIONS.has(parsed.notation)) {
+    out.notation = parsed.notation as NotationMode;
+  }
+  if (typeof parsed.soundMuted === 'boolean') {
+    out.soundMuted = parsed.soundMuted;
+  }
+  if (
+    typeof parsed.sideChoice === 'string' &&
+    VALID_SIDE_CHOICES.has(parsed.sideChoice)
+  ) {
+    out.sideChoice = parsed.sideChoice as SideChoice;
+  }
+  const engineConfig = sanitizeEngineConfig(parsed.engineConfig);
+  if (engineConfig) {
+    out.engineConfig = engineConfig;
+  }
+  const timeControl = sanitizeTimeControl(parsed.timeControl);
+  if (timeControl) {
+    out.timeControl = timeControl;
+  }
+
+  return out;
+}
+
+export function savePersistedSettings(
+  settings: Omit<PersistedSettingsV1, 'version'>,
+  storage?: Storage | null,
+): void {
+  const payload: PersistedSettingsV1 = {
+    version: PERSISTENCE_VERSION,
+    ...settings,
+  };
+  safeSetItem(SETTINGS_STORAGE_KEY, JSON.stringify(payload), storage);
+}
+
+export function clearPersistedGame(storage?: Storage | null): void {
+  safeRemoveItem(GAME_STORAGE_KEY, storage);
+}
+
+export function savePersistedGame(
+  game: Omit<PersistedGameV1, 'version' | 'savedAt'>,
+  storage?: Storage | null,
+): void {
+  const payload: PersistedGameV1 = {
+    version: PERSISTENCE_VERSION,
+    ...game,
+    savedAt: Date.now(),
+  };
+  safeSetItem(GAME_STORAGE_KEY, JSON.stringify(payload), storage);
+}
+
+export function loadAndValidatePersistedGame(
+  adapter: EngineAdapter,
+  storage?: Storage | null,
+): { game: ValidatedPersistedGame | null; recoveredFromCorruption: boolean } {
+  const rawText = safeGetItem(GAME_STORAGE_KEY, storage);
+  if (rawText === null) {
+    return { game: null, recoveredFromCorruption: false };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    clearPersistedGame(storage);
+    return { game: null, recoveredFromCorruption: true };
+  }
+
+  if (!isRecord(parsed) || parsed.version !== PERSISTENCE_VERSION) {
+    clearPersistedGame(storage);
+    return { game: null, recoveredFromCorruption: true };
+  }
+
+  if (typeof parsed.mode !== 'string' || !VALID_GAME_MODES.has(parsed.mode)) {
+    clearPersistedGame(storage);
+    return { game: null, recoveredFromCorruption: true };
+  }
+
+  if (typeof parsed.startFen !== 'string' || !parsed.startFen.trim()) {
+    clearPersistedGame(storage);
+    return { game: null, recoveredFromCorruption: true };
+  }
+
+  if (
+    !Array.isArray(parsed.moves) ||
+    !parsed.moves.every((m): m is string => typeof m === 'string' && m.length >= 4)
+  ) {
+    clearPersistedGame(storage);
+    return { game: null, recoveredFromCorruption: true };
+  }
+
+  if (!isColorCode(parsed.humanColor) || typeof parsed.flipped !== 'boolean') {
+    clearPersistedGame(storage);
+    return { game: null, recoveredFromCorruption: true };
+  }
+
+  const term = sanitizeTerminationOverride(parsed.terminationOverride);
+  if (!term.ok) {
+    clearPersistedGame(storage);
+    return { game: null, recoveredFromCorruption: true };
+  }
+
+  const rawViewPly =
+    typeof parsed.viewPly === 'number' && Number.isFinite(parsed.viewPly)
+      ? Math.trunc(parsed.viewPly)
+      : parsed.moves.length;
+
+  const clockTimes = sanitizeClockTimes(parsed.clockTimes);
+
+  // Delegate FEN normalization and move sequence legality strictly to vanguard-wasm.
+  try {
+    const startSnap = adapter.inspectPosition(parsed.startFen, []);
+    const liveSnap = adapter.inspectPosition(startSnap.fen, parsed.moves);
+    const canonicalMoves = [...liveSnap.historyUci];
+    const clampedViewPly = Math.max(0, Math.min(canonicalMoves.length, rawViewPly));
+
+    return {
+      game: {
+        mode: parsed.mode as GameMode,
+        startFen: startSnap.fen,
+        moves: canonicalMoves,
+        viewPly: clampedViewPly,
+        humanColor: parsed.humanColor,
+        flipped: parsed.flipped,
+        terminationOverride: term.value,
+        ...(clockTimes ? { clockTimes } : {}),
+      },
+      recoveredFromCorruption: false,
+    };
+  } catch {
+    clearPersistedGame(storage);
+    return { game: null, recoveredFromCorruption: true };
+  }
+}

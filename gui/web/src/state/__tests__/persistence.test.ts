@@ -1,0 +1,255 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { EngineAdapter, PositionSnapshot } from '../../engine';
+import { TIME_CONTROL_PRESETS } from '../gameTypes';
+import {
+  clearPersistedGame,
+  GAME_STORAGE_KEY,
+  loadAndValidatePersistedGame,
+  loadPersistedSettings,
+  savePersistedGame,
+  savePersistedSettings,
+  SETTINGS_STORAGE_KEY,
+} from '../persistence';
+
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w - - 0 1';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (k: string) => map.get(k) ?? null,
+    key: (i: number) => Array.from(map.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+}
+
+function createFakeAdapter(validMoves: Set<string> = new Set(['d2d3', 'd7d6'])): EngineAdapter {
+  const inspectPosition = (fen: string, moves: string[]): PositionSnapshot => {
+    if (fen === 'bad-fen') {
+      throw new Error('invalid FEN');
+    }
+    for (const mv of moves) {
+      if (!validMoves.has(mv)) {
+        throw new Error(`illegal move ${mv}`);
+      }
+    }
+    // Simulate castling/EP normalization to `- -`.
+    const normalizedFen = fen.replace('KQkq', '-').replace(' e3 ', ' - ');
+    return {
+      fen: normalizedFen,
+      board: Array(64).fill(null),
+      sideToMove: moves.length % 2 === 1 ? 'b' : 'w',
+      inCheckSquare: null,
+      status: { kind: 'ongoing' },
+      legalMoves: [],
+      historyUci: [...moves],
+      historySan: [...moves],
+      halfmoveClock: 0,
+      fullmoveNumber: 1,
+    };
+  };
+
+  return {
+    init: vi.fn().mockResolvedValue(undefined),
+    startposFen: () => START_FEN,
+    inspectPosition,
+    parseMoveSequence: vi.fn(),
+    staticEval: vi.fn(() => 0),
+    startSearch: vi.fn().mockResolvedValue(null),
+    cancelSearch: vi.fn(),
+    clearHash: vi.fn(),
+    dispose: vi.fn(),
+  };
+}
+
+describe('persistence', () => {
+  it('round-trips settings and sanitizes invalid fields', () => {
+    const storage = createMemoryStorage();
+    savePersistedSettings(
+      {
+        themeId: 'walnut',
+        notation: 'uci',
+        soundMuted: true,
+        sideChoice: 'b',
+        engineConfig: {
+          strength: 'custom',
+          customLimitMode: 'depth',
+          customDepth: 99,
+          customMovetimeMs: 10,
+          evalMode: 'hce',
+        },
+        timeControl: TIME_CONTROL_PRESETS['3+2'],
+      },
+      storage,
+    );
+
+    const loaded = loadPersistedSettings(storage);
+    expect(loaded).toMatchObject({
+      version: 1,
+      themeId: 'walnut',
+      notation: 'uci',
+      soundMuted: true,
+      sideChoice: 'b',
+      engineConfig: {
+        strength: 'custom',
+        customLimitMode: 'depth',
+        customDepth: 16,
+        customMovetimeMs: 50,
+        evalMode: 'hce',
+      },
+      timeControl: TIME_CONTROL_PRESETS['3+2'],
+    });
+
+    // Malformed JSON clears settings key and returns null.
+    storage.setItem(SETTINGS_STORAGE_KEY, '{bad-json');
+    expect(loadPersistedSettings(storage)).toBeNull();
+    expect(storage.getItem(SETTINGS_STORAGE_KEY)).toBeNull();
+
+    // Wrong schema version clears settings key.
+    storage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({ version: 99, themeId: 'forest' }));
+    expect(loadPersistedSettings(storage)).toBeNull();
+    expect(storage.getItem(SETTINGS_STORAGE_KEY)).toBeNull();
+  });
+
+  it('validates saved games through vanguard-wasm and clamps viewPly', () => {
+    const storage = createMemoryStorage();
+    const adapter = createFakeAdapter();
+
+    savePersistedGame(
+      {
+        mode: 'play_ai',
+        startFen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w KQkq - 0 1',
+        moves: ['d2d3', 'd7d6'],
+        viewPly: 99,
+        humanColor: 'w',
+        flipped: false,
+        terminationOverride: null,
+        clockTimes: { wMs: 150_000, bMs: 145_000 },
+      },
+      storage,
+    );
+
+    const res = loadAndValidatePersistedGame(adapter, storage);
+    expect(res.recoveredFromCorruption).toBe(false);
+    expect(res.game).toEqual({
+      mode: 'play_ai',
+      startFen: START_FEN,
+      moves: ['d2d3', 'd7d6'],
+      viewPly: 2,
+      humanColor: 'w',
+      flipped: false,
+      terminationOverride: null,
+      clockTimes: { wMs: 150_000, bMs: 145_000 },
+    });
+  });
+
+  it('clears corrupted game without wiping valid settings', () => {
+    const storage = createMemoryStorage();
+    const adapter = createFakeAdapter();
+
+    savePersistedSettings(
+      {
+        themeId: 'forest',
+        notation: 'san',
+        soundMuted: false,
+        sideChoice: 'w',
+        engineConfig: {
+          strength: 'medium',
+          customLimitMode: 'depth',
+          customDepth: 6,
+          customMovetimeMs: 1000,
+          evalMode: 'nnue',
+        },
+        timeControl: TIME_CONTROL_PRESETS.unlimited,
+      },
+      storage,
+    );
+
+    // Illegal move rejected by WASM -> recovered and key removed.
+    savePersistedGame(
+      {
+        mode: 'pass_and_play',
+        startFen: START_FEN,
+        moves: ['d2d3', 'e1e8'],
+        viewPly: 2,
+        humanColor: 'w',
+        flipped: false,
+        terminationOverride: null,
+      },
+      storage,
+    );
+
+    const illegalRes = loadAndValidatePersistedGame(adapter, storage);
+    expect(illegalRes).toEqual({ game: null, recoveredFromCorruption: true });
+    expect(storage.getItem(GAME_STORAGE_KEY)).toBeNull();
+    expect(loadPersistedSettings(storage)?.themeId).toBe('forest');
+
+    // Invalid JSON -> recovered and key removed.
+    storage.setItem(GAME_STORAGE_KEY, 'not json');
+    expect(loadAndValidatePersistedGame(adapter, storage)).toEqual({
+      game: null,
+      recoveredFromCorruption: true,
+    });
+    expect(storage.getItem(GAME_STORAGE_KEY)).toBeNull();
+
+    // Missing saved game -> no corruption notice.
+    expect(loadAndValidatePersistedGame(adapter, storage)).toEqual({
+      game: null,
+      recoveredFromCorruption: false,
+    });
+  });
+
+  it('handles Storage errors safely without throwing', () => {
+    const throwingStorage: Storage = {
+      length: 0,
+      clear: () => {
+        throw new Error('SecurityError');
+      },
+      getItem: () => {
+        throw new Error('SecurityError');
+      },
+      key: () => null,
+      removeItem: () => {
+        throw new Error('SecurityError');
+      },
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    const adapter = createFakeAdapter();
+
+    expect(() =>
+      savePersistedSettings(
+        {
+          themeId: 'classic',
+          notation: 'san',
+          soundMuted: false,
+          sideChoice: 'w',
+          engineConfig: {
+            strength: 'fast',
+            customLimitMode: 'depth',
+            customDepth: 4,
+            customMovetimeMs: 500,
+            evalMode: 'nnue',
+          },
+          timeControl: TIME_CONTROL_PRESETS.unlimited,
+        },
+        throwingStorage,
+      ),
+    ).not.toThrow();
+    expect(loadPersistedSettings(throwingStorage)).toBeNull();
+    expect(loadAndValidatePersistedGame(adapter, throwingStorage)).toEqual({
+      game: null,
+      recoveredFromCorruption: false,
+    });
+    expect(() => clearPersistedGame(throwingStorage)).not.toThrow();
+  });
+});

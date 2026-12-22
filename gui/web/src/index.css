@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --bg-app: #161512;
   --bg-surface: #22201d;
   --bg-elevated: #2e2b27;
@@ -31,6 +32,29 @@ body,
   -webkit-font-smoothing: antialiased;
 }
 
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border-radius: 9999px;
+}
+
+.safe-pb {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
+
 .font-mono-tabular {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -47,4 +71,10 @@ body,
 
 .piece-slide {
   animation: piece-slide 130ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .piece-slide {
+    animation: none;
+  }
 }

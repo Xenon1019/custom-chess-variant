@@ -28,6 +28,7 @@ export interface UseChessClockOptions {
   activeColor: ColorCode;
   running: boolean;
   sessionId: number;
+  initialTimes?: ClockTimes | null;
   timedOut?: boolean;
   onTimeout: (loser: ColorCode) => void;
   nowFn?: () => number;
@@ -41,6 +42,25 @@ export interface UseChessClockResult {
 
 const defaultNow = (): number => performance.now();
 
+function resolveFreshTimes(
+  enabled: boolean,
+  baseMs: number,
+  initialTimes: ClockTimes | null | undefined,
+): ClockTimes {
+  if (
+    enabled &&
+    initialTimes &&
+    Number.isFinite(initialTimes.wMs) &&
+    Number.isFinite(initialTimes.bMs)
+  ) {
+    return {
+      wMs: Math.max(0, initialTimes.wMs),
+      bMs: Math.max(0, initialTimes.bMs),
+    };
+  }
+  return { wMs: baseMs, bMs: baseMs };
+}
+
 export function useChessClock({
   enabled,
   baseMs,
@@ -48,13 +68,18 @@ export function useChessClock({
   activeColor,
   running,
   sessionId,
+  initialTimes = null,
   timedOut = false,
   onTimeout,
   nowFn = defaultNow,
 }: UseChessClockOptions): UseChessClockResult {
-  const [times, setTimes] = useState<ClockTimes>({ wMs: baseMs, bMs: baseMs });
+  const [times, setTimes] = useState<ClockTimes>(() =>
+    resolveFreshTimes(enabled, baseMs, initialTimes),
+  );
 
-  const baseTimesRef = useRef<ClockTimes>({ wMs: baseMs, bMs: baseMs });
+  const baseTimesRef = useRef<ClockTimes>(resolveFreshTimes(enabled, baseMs, initialTimes));
+  const initialTimesRef = useRef<ClockTimes | null>(initialTimes);
+  initialTimesRef.current = initialTimes;
   const resetKeyRef = useRef(`${sessionId}:${baseMs}:${enabled ? 1 : 0}`);
   const turnStartRef = useRef<number | null>(null);
   const turnColorRef = useRef<ColorCode>(activeColor);
@@ -76,7 +101,7 @@ export function useChessClock({
   const currentResetKey = `${sessionId}:${baseMs}:${enabled ? 1 : 0}`;
   useEffect(() => {
     resetKeyRef.current = currentResetKey;
-    const fresh: ClockTimes = { wMs: baseMs, bMs: baseMs };
+    const fresh = resolveFreshTimes(enabled, baseMs, initialTimesRef.current);
     baseTimesRef.current = fresh;
     flaggedRef.current = timedOut;
     turnColorRef.current = activeColor;
@@ -211,7 +236,9 @@ export function useChessClock({
 
   // Avoid flashing stale 0:00.0 for one frame when switching from Unlimited -> timed preset.
   const displayedTimes =
-    resetKeyRef.current !== currentResetKey ? { wMs: baseMs, bMs: baseMs } : times;
+    resetKeyRef.current !== currentResetKey
+      ? resolveFreshTimes(enabled, baseMs, initialTimes)
+      : times;
 
   return {
     times: displayedTimes,

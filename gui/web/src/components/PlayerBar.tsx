@@ -27,9 +27,9 @@ export function PlayerBar({
 
   return (
     <div
-      className="flex min-h-[40px] items-center justify-between gap-3 rounded-md border px-3 py-1.5"
+      className="flex min-h-[38px] items-center justify-between gap-3 rounded-md border px-2.5 py-1 transition-colors sm:min-h-[42px] sm:px-3 sm:py-1.5"
       style={{
-        backgroundColor: 'var(--bg-surface)',
+        backgroundColor: isActiveTurn ? '#262420' : 'var(--bg-surface)',
         borderColor: isActiveTurn ? 'var(--accent)' : 'var(--border)',
       }}
     >

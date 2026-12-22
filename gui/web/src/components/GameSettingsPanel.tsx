@@ -4,8 +4,10 @@ import type { EngineConfig, GameMode, StrengthPreset } from '../state/gameTypes'
 export interface GameSettingsPanelProps {
   mode: GameMode;
   themeId: BoardThemeId;
+  soundMuted: boolean;
   engineConfig: EngineConfig;
   onChangeTheme: (themeId: BoardThemeId) => void;
+  onToggleSound: () => void;
   onUpdateEngineConfig: (patch: Partial<EngineConfig>) => void;
 }
 
@@ -19,8 +21,10 @@ const STRENGTH_OPTIONS: Array<{ id: StrengthPreset; label: string }> = [
 export function GameSettingsPanel({
   mode,
   themeId,
+  soundMuted,
   engineConfig,
   onChangeTheme,
+  onToggleSound,
   onUpdateEngineConfig,
 }: GameSettingsPanelProps) {
   return (
@@ -29,35 +33,78 @@ export function GameSettingsPanel({
       style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       aria-label="Board and engine settings"
     >
-      <div className="flex items-center justify-between gap-2">
-        <label
-          htmlFor="settings-board-theme"
+      <div className="flex flex-col gap-1.5">
+        <span
           className="text-xs font-medium"
           style={{ color: 'var(--text-muted)' }}
         >
           Board Theme
-        </label>
-        <select
-          id="settings-board-theme"
-          value={themeId}
-          onChange={(e) => onChangeTheme(e.target.value as BoardThemeId)}
-          className="min-h-[44px] rounded border px-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
+        </span>
+        <div
+          className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 lg:grid-cols-2"
+          role="radiogroup"
+          aria-label="Board theme"
+        >
+          {BOARD_THEME_LIST.map((t) => {
+            const active = themeId === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                data-theme-swatch={t.id}
+                onClick={() => onChangeTheme(t.id)}
+                className="flex min-h-[44px] items-center gap-2 rounded border px-2.5 py-1.5 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[38px]"
+                style={{
+                  backgroundColor: active ? 'var(--bg-elevated)' : 'var(--bg-app)',
+                  borderColor: active ? 'var(--accent)' : 'var(--border)',
+                  color: active ? 'var(--text-primary)' : 'var(--text-muted)',
+                  boxShadow: active ? '0 0 0 1px var(--accent)' : undefined,
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="grid h-5 w-5 shrink-0 grid-cols-2 grid-rows-2 overflow-hidden rounded-[3px] border"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <span style={{ backgroundColor: t.light }} />
+                  <span style={{ backgroundColor: t.dark }} />
+                  <span style={{ backgroundColor: t.dark }} />
+                  <span style={{ backgroundColor: t.light }} />
+                </span>
+                <span className="truncate">{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+          Sound Effects
+        </span>
+        <button
+          type="button"
+          aria-pressed={!soundMuted}
+          onClick={onToggleSound}
+          className="min-h-[44px] min-w-[76px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[32px]"
           style={{
-            backgroundColor: 'var(--bg-elevated)',
-            borderColor: 'var(--border)',
-            color: 'var(--text-primary)',
+            backgroundColor: soundMuted ? 'var(--bg-elevated)' : 'var(--accent)',
+            borderColor: soundMuted ? 'var(--border)' : 'var(--accent)',
+            color: soundMuted ? 'var(--text-muted)' : '#ffffff',
           }}
         >
-          {BOARD_THEME_LIST.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.label}
-            </option>
-          ))}
-        </select>
+          {soundMuted ? 'Muted' : 'On'}
+        </button>
       </div>
 
       {mode !== 'pass_and_play' && (
-        <div className="flex items-center justify-between gap-2">
+        <div
+          className={`flex items-center justify-between gap-2 ${
+            mode === 'analysis' ? 'lg:hidden' : ''
+          }`}
+        >
           <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
             Evaluation
           </span>
@@ -71,8 +118,9 @@ export function GameSettingsPanel({
               <button
                 key={ev}
                 type="button"
+                aria-pressed={engineConfig.evalMode === ev}
                 onClick={() => onUpdateEngineConfig({ evalMode: ev })}
-                className="min-h-[44px] px-3 uppercase transition-colors lg:min-h-[32px] lg:px-2.5"
+                className="min-h-[44px] px-3 uppercase transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] lg:min-h-[32px] lg:px-2.5"
                 style={{
                   backgroundColor:
                     engineConfig.evalMode === ev ? 'var(--accent)' : 'var(--bg-elevated)',
@@ -102,7 +150,7 @@ export function GameSettingsPanel({
               onChange={(e) =>
                 onUpdateEngineConfig({ strength: e.target.value as StrengthPreset })
               }
-              className="min-h-[44px] rounded border px-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
+              className="min-h-[44px] rounded border px-2 text-xs font-medium transition-colors hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
                 borderColor: 'var(--border)',
@@ -127,7 +175,7 @@ export function GameSettingsPanel({
                     customLimitMode: e.target.value as 'depth' | 'movetime',
                   })
                 }
-                className="min-h-[44px] rounded border px-2 text-xs lg:min-h-[34px]"
+                className="min-h-[44px] rounded border px-2 text-xs transition-colors hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[34px]"
                 style={{
                   backgroundColor: 'var(--bg-elevated)',
                   borderColor: 'var(--border)',
@@ -147,7 +195,7 @@ export function GameSettingsPanel({
                   onChange={(e) =>
                     onUpdateEngineConfig({ customDepth: Number(e.target.value) })
                   }
-                  className="font-mono-tabular min-h-[44px] w-20 rounded border px-2 text-xs lg:min-h-[34px]"
+                  className="font-mono-tabular min-h-[44px] w-20 rounded border px-2 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[34px]"
                   style={{
                     backgroundColor: 'var(--bg-app)',
                     borderColor: 'var(--border)',
@@ -165,7 +213,7 @@ export function GameSettingsPanel({
                   onChange={(e) =>
                     onUpdateEngineConfig({ customMovetimeMs: Number(e.target.value) })
                   }
-                  className="font-mono-tabular min-h-[44px] w-24 rounded border px-2 text-xs lg:min-h-[34px]"
+                  className="font-mono-tabular min-h-[44px] w-24 rounded border px-2 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[34px]"
                   style={{
                     backgroundColor: 'var(--bg-app)',
                     borderColor: 'var(--border)',

@@ -68,7 +68,7 @@ export function GameStatusBanner({ outcome }: GameStatusBannerProps) {
     <div
       role="status"
       data-banner-kind={outcome.kind}
-      className="rounded-md px-3.5 py-2.5"
+      className="rounded-md px-3.5 py-2.5 shadow-sm"
       style={{ backgroundColor: bg, color: fg }}
     >
       <div className="text-sm font-bold leading-snug">{title}</div>
