@@ -20,6 +20,9 @@ Install the `wasm32-unknown-unknown` target (in `~/.rustup`) and workspace-local
 
 # Phase G1+: build vanguard-wasm and emit bindings to gui/web/src/wasm-pkg/
 ./gui/scripts/build-wasm.sh
+cargo clippy --manifest-path gui/wasm/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path gui/wasm/Cargo.toml
+node gui/scripts/test-wasm-node.mjs
 
 # Phase G2+: web frontend (uses workspace-local cache via gui/web/.npmrc)
 npm --prefix gui/web install

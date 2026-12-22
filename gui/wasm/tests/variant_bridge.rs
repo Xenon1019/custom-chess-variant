@@ -1,0 +1,229 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use vanguard::variant::STARTPOS_FEN;
+use vanguard_wasm::bridge::{
+    inspect_position, parse_move_sequence, startpos_fen, static_eval, GameStatusDto, SearchEngine,
+    SearchLimitsDto,
+};
+
+#[test]
+fn startpos_and_fen_normalization() {
+    assert_eq!(startpos_fen(), STARTPOS_FEN);
+    let snap = inspect_position(STARTPOS_FEN, &[]).unwrap();
+    assert_eq!(snap.fen, STARTPOS_FEN);
+    assert_eq!(snap.side_to_move, "w");
+    assert_eq!(snap.in_check_square, None);
+    assert_eq!(snap.status, GameStatusDto::Ongoing);
+
+    // Modified startpos: Kd1 (sq 3), Qe1 (sq 4); knights are blocked by pawns, so only 8 pawn pushes.
+    assert_eq!(snap.board[3].as_ref().unwrap().piece, "k");
+    assert_eq!(snap.board[3].as_ref().unwrap().color, "w");
+    assert_eq!(snap.board[4].as_ref().unwrap().piece, "q");
+    assert_eq!(snap.board[4].as_ref().unwrap().color, "w");
+    assert_eq!(snap.legal_moves.len(), 8);
+
+    // Castling & EP tokens in valid input FEN normalize to '- -'.
+    let norm = inspect_position(
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBKQBNR b KQkq e3 0 1",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        norm.fen,
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBKQBNR b - - 0 1"
+    );
+}
+
+#[test]
+fn asymmetric_knight_checks_and_blocking() {
+    // Black knight on a2 checks White king on c3 only if {b2, c2} are empty.
+    // Unblocked path a2->b2->c2->c3 => White king on c3 (sq 18) is in check.
+    let check_fen = "4k3/8/8/8/8/2K5/n7/8 w - - 0 1";
+    let check_snap = inspect_position(check_fen, &[]).unwrap();
+    assert_eq!(check_snap.in_check_square, Some(18));
+
+    // Blocking b2 with a Black pawn removes the check from a2 -> c3.
+    let blocked_fen = "4k3/8/8/8/8/2K5/np6/8 w - - 0 1";
+    let blocked_snap = inspect_position(blocked_fen, &[]).unwrap();
+    assert_eq!(blocked_snap.in_check_square, None);
+
+    // Reverse direction asymmetry: White knight on c3 vs Black king on a2 uses {b3, a3}.
+    // With b2/c2 occupied by White pawns, c3->a2 is still check because {b3, a3} are empty!
+    let reverse_fen = "4K3/8/8/8/8/2N5/kPP5/8 b - - 0 1";
+    let reverse_snap = inspect_position(reverse_fen, &[]).unwrap();
+    assert_eq!(reverse_snap.in_check_square, Some(8));
+}
+
+#[test]
+fn pseudo_legal_mandatory_pawn_capture_blocks_push_even_when_capture_is_illegal() {
+    // White Ka1, pawn d4, Black rook h4 (pinning d4? Wait: h4->a4 doesn't pin d4 to a1).
+    // Pin d4 to a1 diagonally: Black bishop on g7, White pawn on d4 attacks Black knight on c5,
+    // while Ka1 is on the a1-g7 diagonal. Pawn on d4 has pseudo-legal capture d4xc5 (illegal due to pin),
+    // so it CANNOT push d4-d5, while Ka1 remains free to move.
+    let fen = "4k3/6b1/8/2n5/3P4/8/8/K7 w - - 0 1";
+    let snap = inspect_position(fen, &[]).unwrap();
+    let d4_moves: Vec<&str> = snap
+        .legal_moves
+        .iter()
+        .filter(|m| m.from == 27) // d4
+        .map(|m| m.uci.as_str())
+        .collect();
+    assert!(
+        d4_moves.is_empty(),
+        "pinned pawn with pseudo-legal capture must not push: {d4_moves:?}"
+    );
+    assert!(
+        !snap.legal_moves.is_empty(),
+        "king on a1 still has legal moves"
+    );
+}
+
+#[test]
+fn destination_file_promotions_and_bare_uci_inference() {
+    let fen = "8/PPPPPPPP/8/8/7k/8/8/K7 w - - 0 1";
+    let snap = inspect_position(fen, &[]).unwrap();
+    let expected = [
+        ("a7a8r", "r"),
+        ("b7b8n", "n"),
+        ("c7c8b", "b"),
+        ("d7d8q", "q"),
+        ("e7e8q", "q"),
+        ("f7f8b", "b"),
+        ("g7g8n", "n"),
+        ("h7h8r", "r"),
+    ];
+    for (uci, piece) in expected {
+        let found = snap
+            .legal_moves
+            .iter()
+            .find(|m| m.uci == uci)
+            .unwrap_or_else(|| panic!("missing promo {uci}"));
+        assert!(found.is_promo);
+        assert_eq!(found.promo_piece, Some(piece));
+    }
+
+    // Bare promotion move is auto-inferred and serialized with explicit suffix.
+    let bare = inspect_position(fen, &["a7a8".to_string()]).unwrap();
+    assert_eq!(bare.history_uci, vec!["a7a8r"]);
+    assert_eq!(bare.history_san[0], "a8=R");
+
+    // Wrong promotion suffix is rejected.
+    let err = inspect_position(fen, &["a7a8q".to_string()]).unwrap_err();
+    assert!(!err.is_empty());
+}
+
+#[test]
+fn distinct_checkmate_stalemate_loss_and_draws_and_repetition_replay() {
+    // Stalemate is a loss in Vanguard (NOT a draw) and emits no suffix in SAN.
+    let pre_stalemate = inspect_position("7k/8/6K1/8/8/8/5Q2/8 w - - 0 1", &[]).unwrap();
+    let qf7 = pre_stalemate
+        .legal_moves
+        .iter()
+        .find(|m| m.uci == "f2f7")
+        .unwrap();
+    assert_eq!(qf7.san, "Qf7");
+    let stalemate_fen = "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1";
+    let sm = inspect_position(stalemate_fen, &[]).unwrap();
+    assert_eq!(sm.status, GameStatusDto::StalemateLoss { winner: "w" });
+
+    // Checkmate overrides 50-move draw at halfmove clock 100.
+    let mate_50_fen = "7k/6Q1/5K2/8/8/8/8/8 b - - 100 60";
+    let mate = inspect_position(mate_50_fen, &[]).unwrap();
+    assert_eq!(mate.status, GameStatusDto::Checkmate { winner: "w" });
+
+    // Insufficient material (same-color K+B vs K+B).
+    let insuff_fen = "7k/6b1/8/8/8/8/1B6/K7 w - - 0 1";
+    let insuff = inspect_position(insuff_fen, &[]).unwrap();
+    assert_eq!(
+        insuff.status,
+        GameStatusDto::Draw {
+            reason: "insufficient_material"
+        }
+    );
+
+    // Threefold repetition preserved across move replay.
+    let rep_fen = "4k3/8/8/8/8/8/8/4K2R w - - 0 1";
+    let seq = [
+        "h1g1", "e8d8", "g1h1", "d8e8", "h1g1", "e8d8", "g1h1", "d8e8",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+    let rep = inspect_position(rep_fen, &seq).unwrap();
+    assert_eq!(
+        rep.status,
+        GameStatusDto::Draw {
+            reason: "threefold"
+        }
+    );
+}
+
+#[test]
+fn parse_move_sequence_handles_san_uci_pgn_and_rejects_castling() {
+    let parsed = parse_move_sequence(
+        STARTPOS_FEN,
+        "1. d3 {center} e6 2. e3 d7d6 ; uci move\n 1/2-1/2",
+    )
+    .unwrap();
+    assert_eq!(parsed.uci_moves, vec!["d2d3", "e7e6", "e2e3", "d7d6"]);
+    assert_eq!(parsed.san_moves, vec!["d3", "e6", "e3", "d6"]);
+
+    let castling_err =
+        parse_move_sequence("r3k2r/8/8/8/8/8/8/R2QK2R w - - 0 1", "O-O").unwrap_err();
+    assert!(castling_err.contains("ply 1"));
+}
+
+#[test]
+fn search_engine_streams_pv_uses_clock_and_toggles_eval_mode() {
+    static FAKE_NOW: AtomicU64 = AtomicU64::new(100);
+    fn clock() -> u64 {
+        FAKE_NOW.load(Ordering::Relaxed)
+    }
+
+    let mut engine = SearchEngine::new(Some(8));
+    let mut infos = Vec::new();
+    let res = engine
+        .search(
+            STARTPOS_FEN,
+            &["d2d3".to_string()],
+            &SearchLimitsDto {
+                max_depth: Some(3),
+                ..Default::default()
+            },
+            true,
+            Some(clock),
+            |info| infos.push(info.clone()),
+        )
+        .unwrap();
+
+    assert_eq!(res.depth, 3);
+    assert!(res.best_move_uci.is_some());
+    assert!(res.best_move_san.is_some());
+    assert_eq!(res.pv_uci.len(), res.pv_san.len());
+    assert!(!infos.is_empty());
+    assert_eq!(infos.last().unwrap().depth, 3);
+
+    // Mate-in-1 detection and HCE toggle (Kg6 covers h7/g7; b7 pawn prevents stalemate-in-1).
+    let mate_in_1 = "7k/1p6/6K1/8/8/8/Q7/8 w - - 0 1";
+    let m1 = engine
+        .search(
+            mate_in_1,
+            &[],
+            &SearchLimitsDto {
+                max_depth: Some(2),
+                ..Default::default()
+            },
+            false,
+            Some(clock),
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(m1.mate_moves, Some(1));
+    assert_eq!(m1.best_move_uci.as_deref(), Some("a2a8"));
+    assert_eq!(m1.best_move_san.as_deref(), Some("Qa8#"));
+
+    // Static eval parity between NNUE and HCE returns finite scores.
+    let nnue_val = static_eval(STARTPOS_FEN, &[], true).unwrap();
+    let hce_val = static_eval(STARTPOS_FEN, &[], false).unwrap();
+    assert!(nnue_val.abs() < 2000 && hce_val.abs() < 2000);
+}

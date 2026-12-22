@@ -1,0 +1,433 @@
+use serde::{Deserialize, Serialize};
+use vanguard::variant::STARTPOS_FEN;
+use vanguard::{
+    evaluate_with_mode, format_san, parse_san, score_to_mate_moves, ClockFn, Color, DrawReason,
+    EvalMode, GameStatus, Move, Piece, Position, SearchLimits, Searcher, Square,
+};
+
+const DEFAULT_HASH_MB: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PieceDto {
+    pub color: &'static str,
+    pub piece: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegalMoveDto {
+    pub uci: String,
+    pub san: String,
+    pub from: u8,
+    pub to: u8,
+    pub is_capture: bool,
+    pub is_promo: bool,
+    pub promo_piece: Option<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GameStatusDto {
+    Ongoing,
+    Checkmate { winner: &'static str },
+    StalemateLoss { winner: &'static str },
+    Draw { reason: &'static str },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PositionSnapshotDto {
+    pub fen: String,
+    pub board: Vec<Option<PieceDto>>,
+    pub side_to_move: &'static str,
+    pub in_check_square: Option<u8>,
+    pub status: GameStatusDto,
+    pub legal_moves: Vec<LegalMoveDto>,
+    pub history_uci: Vec<String>,
+    pub history_san: Vec<String>,
+    pub halfmove_clock: u16,
+    pub fullmove_number: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedMovesDto {
+    pub start_fen: String,
+    pub uci_moves: Vec<String>,
+    pub san_moves: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchLimitsDto {
+    pub max_depth: Option<u32>,
+    pub max_nodes: Option<u64>,
+    pub movetime_ms: Option<u64>,
+    pub wtime_ms: Option<u64>,
+    pub btime_ms: Option<u64>,
+    pub winc_ms: Option<u64>,
+    pub binc_ms: Option<u64>,
+    pub movestogo: Option<u32>,
+    #[serde(default)]
+    pub infinite: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchInfoDto {
+    pub depth: u32,
+    pub seldepth: u32,
+    pub score_cp: i32,
+    pub mate_moves: Option<i32>,
+    pub nodes: u64,
+    pub time_ms: u64,
+    pub nps: u64,
+    pub hashfull: u32,
+    pub pv_uci: Vec<String>,
+    pub pv_san: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResultDto {
+    pub best_move_uci: Option<String>,
+    pub best_move_san: Option<String>,
+    pub score_cp: i32,
+    pub mate_moves: Option<i32>,
+    pub depth: u32,
+    pub seldepth: u32,
+    pub nodes: u64,
+    pub time_ms: u64,
+    pub pv_uci: Vec<String>,
+    pub pv_san: Vec<String>,
+}
+
+#[inline]
+const fn color_str(c: Color) -> &'static str {
+    match c {
+        Color::White => "w",
+        Color::Black => "b",
+    }
+}
+
+#[inline]
+const fn piece_str(p: Piece) -> &'static str {
+    match p {
+        Piece::Pawn => "p",
+        Piece::Knight => "n",
+        Piece::Bishop => "b",
+        Piece::Rook => "r",
+        Piece::Queen => "q",
+        Piece::King => "k",
+    }
+}
+
+#[inline]
+const fn status_to_dto(status: GameStatus) -> GameStatusDto {
+    match status {
+        GameStatus::Ongoing => GameStatusDto::Ongoing,
+        GameStatus::Checkmate { winner } => GameStatusDto::Checkmate {
+            winner: color_str(winner),
+        },
+        GameStatus::Stalemate { winner } => GameStatusDto::StalemateLoss {
+            winner: color_str(winner),
+        },
+        GameStatus::Draw(reason) => GameStatusDto::Draw {
+            reason: match reason {
+                DrawReason::ThreefoldRepetition => "threefold",
+                DrawReason::FiftyMoveRule => "fifty_move",
+                DrawReason::InsufficientMaterial => "insufficient_material",
+            },
+        },
+    }
+}
+
+#[inline]
+pub fn startpos_fen() -> String {
+    STARTPOS_FEN.to_string()
+}
+
+/// Replays `start_fen` and `uci_moves` into a `Position` while preserving full Zobrist history.
+pub fn replay_position(
+    start_fen: &str,
+    uci_moves: &[String],
+) -> Result<(Position, Vec<String>, Vec<String>), String> {
+    let mut pos = Position::from_fen(start_fen).map_err(|e| format!("invalid FEN: {e}"))?;
+    let mut history_uci = Vec::with_capacity(uci_moves.len());
+    let mut history_san = Vec::with_capacity(uci_moves.len());
+
+    for (idx, raw) in uci_moves.iter().enumerate() {
+        let mv = pos
+            .parse_uci_move(raw.trim())
+            .map_err(|e| format!("move {} ('{raw}'): {e}", idx + 1))?;
+        let san = format_san(&pos, mv)
+            .map_err(|e| format!("move {} ('{raw}') SAN error: {e}", idx + 1))?;
+        history_uci.push(mv.to_uci());
+        history_san.push(san);
+        pos.make_move(mv);
+    }
+
+    Ok((pos, history_uci, history_san))
+}
+
+pub fn inspect_position(
+    start_fen: &str,
+    uci_moves: &[String],
+) -> Result<PositionSnapshotDto, String> {
+    let (pos, history_uci, history_san) = replay_position(start_fen, uci_moves)?;
+
+    let mut board = Vec::with_capacity(64);
+    for idx in 0..64u8 {
+        let sq = Square::from_index_unchecked(idx);
+        board.push(pos.piece_at(sq).map(|(c, p)| PieceDto {
+            color: color_str(c),
+            piece: piece_str(p),
+        }));
+    }
+
+    let us = pos.side_to_move();
+    let in_check_square = if pos.is_in_check(us) {
+        pos.king_square(us).map(|sq| sq.raw())
+    } else {
+        None
+    };
+
+    let mut legal_moves = Vec::new();
+    for mv in pos.legal_moves() {
+        let san = format_san(&pos, mv)
+            .map_err(|e| format!("failed to format legal move {}: {e}", mv.to_uci()))?;
+        legal_moves.push(LegalMoveDto {
+            uci: mv.to_uci(),
+            san,
+            from: mv.from().raw(),
+            to: mv.to().raw(),
+            is_capture: mv.is_capture(),
+            is_promo: mv.is_promotion(),
+            promo_piece: mv.promotion_piece().map(piece_str),
+        });
+    }
+
+    Ok(PositionSnapshotDto {
+        fen: pos.to_fen(),
+        board,
+        side_to_move: color_str(us),
+        in_check_square,
+        status: status_to_dto(pos.game_status()),
+        legal_moves,
+        history_uci,
+        history_san,
+        halfmove_clock: pos.halfmove_clock(),
+        fullmove_number: pos.fullmove_number(),
+    })
+}
+
+/// Parses a whitespace-separated SAN or UCI move list (including numbered PGN text) from `start_fen`.
+pub fn parse_move_sequence(start_fen: &str, text: &str) -> Result<ParsedMovesDto, String> {
+    let mut pos = Position::from_fen(start_fen).map_err(|e| format!("invalid FEN: {e}"))?;
+    let normalized_start = pos.to_fen();
+    let cleaned = strip_comments(text);
+
+    let mut uci_moves = Vec::new();
+    let mut san_moves = Vec::new();
+
+    for raw_tok in cleaned.split_whitespace() {
+        if is_result_token(raw_tok) {
+            continue;
+        }
+        let stripped = strip_move_number_prefix(raw_tok);
+        if stripped.is_empty() {
+            continue;
+        }
+        let tok = stripped.trim_end_matches(['!', '?']);
+        if tok.is_empty() {
+            continue;
+        }
+
+        let ply_num = uci_moves.len() + 1;
+        let mv = parse_san(&pos, tok)
+            .or_else(|san_err| {
+                pos.parse_uci_move(tok)
+                    .map_err(|uci_err| format!("{san_err} / {uci_err}"))
+            })
+            .map_err(|e| format!("ply {ply_num} ('{tok}'): {e}"))?;
+
+        let san = format_san(&pos, mv)
+            .map_err(|e| format!("ply {ply_num} ('{tok}') SAN error: {e}"))?;
+        uci_moves.push(mv.to_uci());
+        san_moves.push(san);
+        pos.make_move(mv);
+    }
+
+    Ok(ParsedMovesDto {
+        start_fen: normalized_start,
+        uci_moves,
+        san_moves,
+    })
+}
+
+pub fn static_eval(start_fen: &str, uci_moves: &[String], use_nnue: bool) -> Result<i32, String> {
+    let (pos, _, _) = replay_position(start_fen, uci_moves)?;
+    let mode = if use_nnue {
+        EvalMode::Nnue
+    } else {
+        EvalMode::Hce
+    };
+    Ok(evaluate_with_mode(&pos, mode))
+}
+
+pub struct SearchEngine {
+    searcher: Searcher,
+}
+
+impl SearchEngine {
+    pub fn new(hash_mb: Option<usize>) -> Self {
+        let clamped = hash_mb.unwrap_or(DEFAULT_HASH_MB).clamp(1, 256);
+        Self {
+            searcher: Searcher::new(clamped),
+        }
+    }
+
+    pub fn clear_hash(&mut self) {
+        self.searcher.clear();
+    }
+
+    pub fn set_eval_mode(&mut self, use_nnue: bool) {
+        self.searcher.set_eval_mode(if use_nnue {
+            EvalMode::Nnue
+        } else {
+            EvalMode::Hce
+        });
+    }
+
+    pub fn search<F>(
+        &mut self,
+        start_fen: &str,
+        uci_moves: &[String],
+        limits_dto: &SearchLimitsDto,
+        use_nnue: bool,
+        clock_ms: Option<ClockFn>,
+        mut on_info: F,
+    ) -> Result<SearchResultDto, String>
+    where
+        F: FnMut(&SearchInfoDto),
+    {
+        let (pos, _, _) = replay_position(start_fen, uci_moves)?;
+        self.set_eval_mode(use_nnue);
+
+        let limits = SearchLimits {
+            max_depth: limits_dto.max_depth,
+            max_nodes: limits_dto.max_nodes,
+            movetime_ms: limits_dto.movetime_ms,
+            wtime_ms: limits_dto.wtime_ms,
+            btime_ms: limits_dto.btime_ms,
+            winc_ms: limits_dto.winc_ms,
+            binc_ms: limits_dto.binc_ms,
+            movestogo: limits_dto.movestogo,
+            infinite: limits_dto.infinite,
+            clock_ms,
+        };
+
+        let result = self.searcher.search_with_callback(&pos, &limits, |info| {
+            let (pv_uci, pv_san) = format_pv(&pos, &info.pv);
+            let dto = SearchInfoDto {
+                depth: info.depth,
+                seldepth: info.seldepth,
+                score_cp: info.score,
+                mate_moves: score_to_mate_moves(info.score),
+                nodes: info.nodes,
+                time_ms: info.time_ms,
+                nps: info.nps,
+                hashfull: info.hashfull,
+                pv_uci,
+                pv_san,
+            };
+            on_info(&dto);
+        });
+
+        let best_move_uci = result.best_move.map(Move::to_uci);
+        let best_move_san = result.best_move.and_then(|mv| format_san(&pos, mv).ok());
+        let (pv_uci, pv_san) = format_pv(&pos, &result.pv);
+
+        Ok(SearchResultDto {
+            best_move_uci,
+            best_move_san,
+            score_cp: result.score,
+            mate_moves: score_to_mate_moves(result.score),
+            depth: result.depth,
+            seldepth: result.seldepth,
+            nodes: result.nodes,
+            time_ms: result.time_ms,
+            pv_uci,
+            pv_san,
+        })
+    }
+}
+
+fn format_pv(pos: &Position, pv: &[Move]) -> (Vec<String>, Vec<String>) {
+    let mut uci = Vec::with_capacity(pv.len());
+    let mut san = Vec::with_capacity(pv.len());
+    let mut scratch = pos.clone();
+
+    for &mv in pv {
+        let Ok(san_str) = format_san(&scratch, mv) else {
+            break;
+        };
+        uci.push(mv.to_uci());
+        san.push(san_str);
+        scratch.make_move(mv);
+    }
+
+    (uci, san)
+}
+
+fn strip_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut brace_depth = 0u32;
+    let mut in_line_comment = false;
+
+    for ch in text.chars() {
+        if in_line_comment {
+            if ch == '\n' {
+                in_line_comment = false;
+                out.push(' ');
+            }
+            continue;
+        }
+        if brace_depth > 0 {
+            if ch == '}' {
+                brace_depth -= 1;
+                out.push(' ');
+            } else if ch == '{' {
+                brace_depth += 1;
+            }
+            continue;
+        }
+        match ch {
+            '{' => brace_depth += 1,
+            ';' => in_line_comment = true,
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[inline]
+fn is_result_token(tok: &str) -> bool {
+    matches!(tok, "1-0" | "0-1" | "1/2-1/2" | "*")
+}
+
+fn strip_move_number_prefix(tok: &str) -> &str {
+    let bytes = tok.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i > 0 && i < bytes.len() && bytes[i] == b'.' {
+        while i < bytes.len() && bytes[i] == b'.' {
+            i += 1;
+        }
+        return &tok[i..];
+    }
+    tok
+}
