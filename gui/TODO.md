@@ -14,6 +14,7 @@ Specification: [SPEC.md](SPEC.md) · Architecture: [ARCHITECTURE.md](ARCHITECTUR
 ## Bug Fixes
 
 - [x] Fix mobile page auto-scroll on move (`MoveList` `scrollIntoView` scrolls document viewport instead of only the move list container)
+- [x] Fix Analysis Mode evaluation box resizing as depths/PVs update (lock PV container height, non-wrapping stats row, and fixed-width score slots)
 
 ## Deferred GUI Backlog (Post-v1)
 

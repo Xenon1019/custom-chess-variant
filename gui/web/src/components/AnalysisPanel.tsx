@@ -39,6 +39,16 @@ function formatNodes(nodes: number): string {
   return String(nodes);
 }
 
+function formatNps(nps: number): string {
+  if (nps >= 1_000_000) {
+    return `${(nps / 1_000_000).toFixed(2)}M nps`;
+  }
+  if (nps >= 1_000) {
+    return `${Math.round(nps / 1_000)}k nps`;
+  }
+  return `${Math.round(nps)} nps`;
+}
+
 export function AnalysisPanel({
   running,
   evalMode,
@@ -64,7 +74,7 @@ export function AnalysisPanel({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span
-            className="font-mono-tabular text-base font-bold"
+            className="font-mono-tabular inline-block min-w-[6.5ch] shrink-0 text-base font-bold"
             style={{ color: 'var(--text-primary)' }}
           >
             {formatScore(whiteScoreCp, whiteMateMoves)}
@@ -106,7 +116,7 @@ export function AnalysisPanel({
             type="button"
             disabled={!isOngoing}
             onClick={onToggleRunning}
-            className="min-h-[44px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-45 lg:min-h-[32px] lg:px-2.5"
+            className="min-h-[44px] min-w-[68px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-45 lg:min-h-[32px] lg:px-2.5"
             style={{
               backgroundColor: running ? 'var(--bg-elevated)' : 'var(--accent)',
               borderColor: running ? 'var(--border)' : 'var(--accent)',
@@ -120,23 +130,23 @@ export function AnalysisPanel({
       </div>
 
       <div
-        className="font-mono-tabular flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]"
+        className="font-mono-tabular grid h-4 grid-cols-3 items-center gap-1 overflow-hidden whitespace-nowrap text-[11px]"
         style={{ color: 'var(--text-muted)' }}
       >
-        <span>
+        <span className="truncate">
           depth {stats ? `${stats.depth}/${stats.seldepth}` : '—'}
         </span>
-        <span>
+        <span className="truncate">
           nodes {stats ? formatNodes(stats.nodes) : '—'}
         </span>
-        <span>
-          {stats ? `${Math.round(stats.nps / 1000)}k nps` : '—'}
+        <span className="truncate text-right">
+          {stats ? formatNps(stats.nps) : '—'}
         </span>
-        {!isOngoing && <span>Terminal position</span>}
       </div>
 
       <div
-        className="flex flex-col gap-1 rounded border p-2"
+        data-pv-box="true"
+        className="flex h-[4.75rem] shrink-0 flex-col gap-1 overflow-y-auto rounded border p-2"
         style={{ backgroundColor: 'var(--bg-app)', borderColor: 'var(--border)' }}
       >
         {pvLines.length === 0 ? (
@@ -156,7 +166,7 @@ export function AnalysisPanel({
                 className="font-mono-tabular flex items-baseline gap-2 text-xs leading-relaxed"
               >
                 <span
-                  className="shrink-0 font-semibold"
+                  className="inline-block w-[6.5ch] shrink-0 font-semibold"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {formatScore(line.scoreCp, line.mateMoves)}
