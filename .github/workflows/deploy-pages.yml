@@ -1,0 +1,64 @@
+name: Deploy Vanguard GUI to GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust + wasm32 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup workspace-local wasm-bindgen
+        run: bash gui/scripts/setup-tools.sh
+
+      - name: Build vanguard-wasm
+        run: bash gui/scripts/build-wasm.sh
+
+      - name: Install web dependencies
+        working-directory: gui/web
+        run: npm ci
+
+      - name: Build & verify PWA for GitHub Pages subpath
+        env:
+          VITE_BASE: /${{ github.event.repository.name }}/
+        run: |
+          npm --prefix gui/web run build
+          node gui/scripts/verify-pwa-dist.mjs --base "$VITE_BASE"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: gui/web/dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
