@@ -96,7 +96,7 @@ describe('AnalysisPanel fixed-layout stability', () => {
     expect(screen.getByText('nodes 2.45M')).toBeInTheDocument();
     expect(screen.getByText('depth 16/28')).toBeInTheDocument();
 
-    // Mate score & terminal position keep exact same container layout.
+    // Mate score on ongoing position keeps fixed layout.
     rerender(
       <AnalysisPanel
         {...baseProps}
@@ -104,14 +104,54 @@ describe('AnalysisPanel fixed-layout stability', () => {
         whiteScoreCp={null}
         whiteMateMoves={5}
         pvLines={[]}
-        terminalStatus={{ kind: 'checkmate', winner: 'w' }}
+        terminalStatus={{ kind: 'ongoing' }}
         stats={null}
       />,
     );
 
     expect(pvBox).toHaveClass('h-[4.75rem]', 'overflow-y-auto', 'shrink-0');
     expect(screen.getByText('+M5')).toHaveClass('min-w-[6.5ch]');
-    expect(screen.getByText('No analysis line on a finished position.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Analyze' })).toHaveClass('min-w-[68px]');
+
+    // Terminal positions show outcome (matching EvalBar), not stale eval.
+    rerender(
+      <AnalysisPanel
+        {...baseProps}
+        running={false}
+        whiteScoreCp={900}
+        whiteMateMoves={null}
+        pvLines={[]}
+        terminalStatus={{ kind: 'checkmate', winner: 'w' }}
+        stats={null}
+      />,
+    );
+    expect(screen.getByText('1-0')).toHaveClass('min-w-[6.5ch]');
+    expect(screen.getByText('No analysis line on a finished position.')).toBeInTheDocument();
+
+    rerender(
+      <AnalysisPanel
+        {...baseProps}
+        running={false}
+        whiteScoreCp={900}
+        whiteMateMoves={null}
+        pvLines={[]}
+        terminalStatus={{ kind: 'stalemate_loss', winner: 'b' }}
+        stats={null}
+      />,
+    );
+    expect(screen.getByText('0-1')).toHaveClass('min-w-[6.5ch]');
+
+    rerender(
+      <AnalysisPanel
+        {...baseProps}
+        running={false}
+        whiteScoreCp={250}
+        whiteMateMoves={null}
+        pvLines={[]}
+        terminalStatus={{ kind: 'draw', reason: 'insufficient_material' }}
+        stats={null}
+      />,
+    );
+    expect(screen.getByText('0.00')).toHaveClass('min-w-[6.5ch]');
   });
 });

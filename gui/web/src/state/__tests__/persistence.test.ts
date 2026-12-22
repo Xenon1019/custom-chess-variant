@@ -252,4 +252,46 @@ describe('persistence', () => {
     });
     expect(() => clearPersistedGame(throwingStorage)).not.toThrow();
   });
+
+  it('clamps oversized custom time controls and reconciles mismatched presets', () => {
+    const storage = createMemoryStorage();
+
+    // Non-custom preset ignores tampered baseMs/incMs.
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        timeControl: { preset: '3+2', baseMs: 999_999_999, incMs: 999_999 },
+      }),
+    );
+    expect(loadPersistedSettings(storage)?.timeControl).toEqual(
+      TIME_CONTROL_PRESETS['3+2'],
+    );
+
+    // Custom preset clamps baseMs (180 min) and incMs (60 sec).
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        timeControl: { preset: 'custom', baseMs: 999_999_999, incMs: 999_999 },
+      }),
+    );
+    expect(loadPersistedSettings(storage)?.timeControl).toEqual({
+      preset: 'custom',
+      baseMs: 180 * 60_000,
+      incMs: 60_000,
+    });
+
+    // Custom preset with 0 baseMs reconciles to unlimited.
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        timeControl: { preset: 'custom', baseMs: 0, incMs: 5_000 },
+      }),
+    );
+    expect(loadPersistedSettings(storage)?.timeControl).toEqual(
+      TIME_CONTROL_PRESETS.unlimited,
+    );
+  });
 });

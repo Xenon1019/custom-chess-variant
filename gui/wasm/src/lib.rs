@@ -20,7 +20,28 @@ fn err_js(msg: String) -> JsValue {
 
 #[inline]
 fn wasm_now_ms() -> u64 {
-    js_sys::Date::now() as u64
+    let global = js_sys::global();
+    if let Ok(perf) = js_sys::Reflect::get(&global, &JsValue::from_str("performance")) {
+        if perf.is_object() {
+            if let Ok(now_val) = js_sys::Reflect::get(&perf, &JsValue::from_str("now")) {
+                if let Ok(now_fn) = now_val.dyn_into::<js_sys::Function>() {
+                    if let Ok(ms_val) = now_fn.call0(&perf) {
+                        if let Some(ms) = ms_val.as_f64() {
+                            if ms.is_finite() && ms >= 0.0 {
+                                return ms as u64;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let fallback = js_sys::Date::now();
+    if fallback.is_finite() && fallback >= 0.0 {
+        fallback as u64
+    } else {
+        0
+    }
 }
 
 #[wasm_bindgen(js_name = startposFen)]

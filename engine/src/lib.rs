@@ -26,7 +26,7 @@ pub use fen::FenError;
 pub use movegen::MoveList;
 pub use moves::{parse_uci_move_syntax, Move, ParsedUciMove};
 pub use perft::{divide, perft};
-pub use san::{format_san, parse_san, SanError};
+pub use san::{format_san, format_san_with_legal, parse_san, SanError};
 pub use search::{
     score_to_mate_moves, SearchInfo, SearchResult, Searcher, INF, MATE_SCORE, MATE_THRESHOLD,
 };

@@ -141,4 +141,44 @@ describe('useChessClock', () => {
     expect(onTimeout).toHaveBeenCalledTimes(1);
     expect(onTimeout).toHaveBeenCalledWith('w');
   });
+
+  it('clears flagged state and continues cleanly after restoreTimes', () => {
+    let now = 1000;
+    const onTimeout = vi.fn();
+
+    const { result } = renderHook(() =>
+      useChessClock({
+        enabled: true,
+        baseMs: 10_000,
+        incMs: 0,
+        activeColor: 'w',
+        running: true,
+        sessionId: 1,
+        onTimeout,
+        nowFn: () => now,
+      }),
+    );
+
+    // Trigger timeout.
+    act(() => {
+      now = 12_000;
+      vi.advanceTimersByTime(100);
+    });
+    expect(result.current.times.wMs).toBe(0);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+
+    // Restore positive time -> unflagged and ticks from restored value.
+    act(() => {
+      result.current.restoreTimes({ wMs: 6_000, bMs: 8_000 });
+    });
+    expect(result.current.times).toEqual({ wMs: 6_000, bMs: 8_000 });
+
+    act(() => {
+      now = 13_500;
+      vi.advanceTimersByTime(100);
+    });
+    expect(result.current.times.wMs).toBe(4_500);
+    expect(result.current.times.bMs).toBe(8_000);
+    expect(onTimeout).toHaveBeenCalledTimes(1);
+  });
 });

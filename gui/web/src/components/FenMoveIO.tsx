@@ -19,9 +19,29 @@ async function safeCopy(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // Clipboard access can be unavailable in non-HTTPS contexts or tests.
+    // Clipboard API can be unavailable in non-HTTPS contexts or tests.
   }
-  return false;
+
+  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') {
+    return false;
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.left = '-9999px';
+  textarea.style.top = '0';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  try {
+    textarea.select();
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
 }
 
 export function FenMoveIO({
@@ -61,9 +81,11 @@ export function FenMoveIO({
   const handleCopyFen = async () => {
     const ok = await safeCopy(currentFen);
     if (ok) {
+      setError(null);
       flashCopied('fen');
     } else {
       setCopiedField(null);
+      setError('Clipboard copy failed — copy manually from the field.');
     }
   };
 
@@ -71,9 +93,11 @@ export function FenMoveIO({
     const text = (notation === 'san' ? movesSan : movesUci).join(' ');
     const ok = await safeCopy(text);
     if (ok) {
+      setError(null);
       flashCopied('moves');
     } else {
       setCopiedField(null);
+      setError('Clipboard copy failed — copy manually from the field.');
     }
   };
 

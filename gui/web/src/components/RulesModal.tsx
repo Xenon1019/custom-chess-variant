@@ -1,3 +1,6 @@
+import { useRef } from 'react';
+import { useModalFocus } from '../hooks/useModalFocus';
+
 export interface RulesModalProps {
   open: boolean;
   onClose: () => void;
@@ -35,6 +38,9 @@ const RULES_SUMMARY = [
 ] as const;
 
 export function RulesModal({ open, onClose }: RulesModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(open, dialogRef);
+
   if (!open) {
     return null;
   }
@@ -45,10 +51,12 @@ export function RulesModal({ open, onClose }: RulesModalProps) {
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="vanguard-rules-title"
-        className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-lg border p-5 shadow-2xl"
+        className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-lg border p-5 shadow-2xl focus:outline-none"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -60,7 +68,7 @@ export function RulesModal({ open, onClose }: RulesModalProps) {
             type="button"
             onClick={onClose}
             aria-label="Close rules modal"
-            className="min-h-[44px] min-w-[44px] rounded text-lg leading-none lg:min-h-[36px] lg:min-w-[36px]"
+            className="min-h-[44px] min-w-[44px] rounded text-lg leading-none transition-colors hover:brightness-125 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px] lg:min-w-[36px]"
             style={{ color: 'var(--text-muted)' }}
           >
             &times;

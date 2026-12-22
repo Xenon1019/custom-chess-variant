@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+import { clampDepth, clampMovetimeMs } from '../state/gameReducer';
 import { BOARD_THEME_LIST, type BoardThemeId } from '../theme/boardThemes';
 import type { EngineConfig, GameMode, StrengthPreset } from '../state/gameTypes';
 
@@ -27,6 +29,36 @@ export function GameSettingsPanel({
   onToggleSound,
   onUpdateEngineConfig,
 }: GameSettingsPanelProps) {
+  const [depthDraft, setDepthDraft] = useState(String(engineConfig.customDepth));
+  const [movetimeDraft, setMovetimeDraft] = useState(String(engineConfig.customMovetimeMs));
+
+  useEffect(() => {
+    setDepthDraft(String(engineConfig.customDepth));
+  }, [engineConfig.customDepth]);
+
+  useEffect(() => {
+    setMovetimeDraft(String(engineConfig.customMovetimeMs));
+  }, [engineConfig.customMovetimeMs]);
+
+  const commitDepthDraft = () => {
+    const parsed = depthDraft.trim() === '' ? engineConfig.customDepth : Number(depthDraft);
+    const clamped = clampDepth(parsed);
+    setDepthDraft(String(clamped));
+    if (clamped !== engineConfig.customDepth) {
+      onUpdateEngineConfig({ customDepth: clamped });
+    }
+  };
+
+  const commitMovetimeDraft = () => {
+    const parsed =
+      movetimeDraft.trim() === '' ? engineConfig.customMovetimeMs : Number(movetimeDraft);
+    const clamped = clampMovetimeMs(parsed);
+    setMovetimeDraft(String(clamped));
+    if (clamped !== engineConfig.customMovetimeMs) {
+      onUpdateEngineConfig({ customMovetimeMs: clamped });
+    }
+  };
+
   return (
     <section
       className="flex flex-col gap-3 rounded-md border p-3"
@@ -191,10 +223,15 @@ export function GameSettingsPanel({
                   min={1}
                   max={16}
                   aria-label="Custom search depth"
-                  value={engineConfig.customDepth}
-                  onChange={(e) =>
-                    onUpdateEngineConfig({ customDepth: Number(e.target.value) })
-                  }
+                  value={depthDraft}
+                  onChange={(e) => setDepthDraft(e.target.value)}
+                  onBlur={commitDepthDraft}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitDepthDraft();
+                    }
+                  }}
                   className="font-mono-tabular min-h-[44px] w-20 rounded border px-2 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[34px]"
                   style={{
                     backgroundColor: 'var(--bg-app)',
@@ -209,10 +246,15 @@ export function GameSettingsPanel({
                   max={10000}
                   step={50}
                   aria-label="Custom movetime ms"
-                  value={engineConfig.customMovetimeMs}
-                  onChange={(e) =>
-                    onUpdateEngineConfig({ customMovetimeMs: Number(e.target.value) })
-                  }
+                  value={movetimeDraft}
+                  onChange={(e) => setMovetimeDraft(e.target.value)}
+                  onBlur={commitMovetimeDraft}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitMovetimeDraft();
+                    }
+                  }}
                   className="font-mono-tabular min-h-[44px] w-24 rounded border px-2 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[34px]"
                   style={{
                     backgroundColor: 'var(--bg-app)',

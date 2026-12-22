@@ -20,6 +20,7 @@ import { useChessClock } from './hooks/useChessClock';
 import { useEngineController } from './hooks/useEngineController';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import {
+  computeUndoTargetPly,
   createInitialGameState,
   gameReducer,
   parseUciSquares,
@@ -32,6 +33,7 @@ import {
   savePersistedSettings,
 } from './state/persistence';
 import type {
+  ClockTimes,
   EffectiveOutcome,
   EngineConfig,
   GameMode,
@@ -208,6 +210,51 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     timedOut: state.terminationOverride?.kind === 'timeout',
     onTimeout: handleTimeout,
   });
+  const {
+    commitMove: clockCommitMove,
+    getRemainingTimes: getClockRemainingTimes,
+    restoreTimes: restoreClockTimes,
+  } = clock;
+
+  // Per-ply clock history so Undo/fork after timeout restores valid non-zero times.
+  const clockHistoryRef = useRef<ClockTimes[]>([]);
+  const clockSessionRef = useRef<number>(-1);
+  if (clockSessionRef.current !== state.gameSessionId) {
+    clockSessionRef.current = state.gameSessionId;
+    clockHistoryRef.current = [];
+    if (hasTimeControl) {
+      if (state.restoredClockTimes) {
+        clockHistoryRef.current[state.moves.length] = { ...state.restoredClockTimes };
+      } else {
+        clockHistoryRef.current[0] = {
+          wMs: state.timeControl.baseMs,
+          bMs: state.timeControl.baseMs,
+        };
+      }
+    }
+  }
+
+  const resolveRestoredClock = useCallback(
+    (targetPly: number, wasTimeout: boolean): ClockTimes => {
+      const saved = clockHistoryRef.current[targetPly];
+      if (saved && saved.wMs > 0 && saved.bMs > 0) {
+        return { ...saved };
+      }
+      const base = saved ? { ...saved } : getClockRemainingTimes();
+      if (wasTimeout && state.timeControl.baseMs > 0) {
+        const floor = Math.min(
+          state.timeControl.baseMs,
+          Math.max(10_000, state.timeControl.incMs),
+        );
+        return {
+          wMs: base.wMs > 0 ? base.wMs : floor,
+          bMs: base.bMs > 0 ? base.bMs : floor,
+        };
+      }
+      return base;
+    },
+    [getClockRemainingTimes, state.timeControl.baseMs, state.timeControl.incMs],
+  );
 
   // Persist user settings once hydration completes.
   useEffect(() => {
@@ -233,7 +280,6 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   ]);
 
   // Persist active game state (never before hydration finishes to avoid erasing saved games).
-  const getClockRemainingTimes = clock.getRemainingTimes;
   useEffect(() => {
     if (!hydratedRef.current || !adapterReady || !state.startFen) {
       return;
@@ -273,7 +319,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     flipped: state.flipped,
     terminationOverride: state.terminationOverride,
     hasTimeControl,
-    getRemainingTimes: clock.getRemainingTimes,
+    getRemainingTimes: getClockRemainingTimes,
   });
   latestPersistRef.current = {
     adapterReady,
@@ -285,7 +331,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     flipped: state.flipped,
     terminationOverride: state.terminationOverride,
     hasTimeControl,
-    getRemainingTimes: clock.getRemainingTimes,
+    getRemainingTimes: getClockRemainingTimes,
   };
 
   useEffect(() => {
@@ -318,15 +364,13 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     };
   }, []);
 
+  const activeAdapter = adapterReady ? adapterRef.current : null;
+  const cancelSearchRef = useRef<() => void>(() => {});
+
   const handleEngineMove = useCallback(
     (uci: string) => {
       const adapter = adapterRef.current;
-      if (
-        !adapter ||
-        !state.startFen ||
-        state.terminationOverride ||
-        state.viewPly !== state.moves.length
-      ) {
+      if (!adapter || !state.startFen || state.terminationOverride) {
         return;
       }
       const mover = liveSnapshot?.sideToMove ?? 'w';
@@ -335,23 +379,24 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         // Validate via vanguard-wasm before mutating timeline.
         const nextSnap = adapter.inspectPosition(state.startFen, nextMoves);
         if (isTimed) {
-          const { timedOut } = clock.commitMove(mover);
+          const { times, timedOut } = clockCommitMove(mover);
           if (timedOut) {
             return;
           }
+          clockHistoryRef.current[nextMoves.length] = { ...times };
         }
         playSfx(classifyMoveSfx(liveSnapshot, nextSnap, uci), soundMutedRef.current);
-        dispatch({ type: 'PLAY_MOVE', uci });
+        dispatch({ type: 'APPEND_ENGINE_MOVE', uci });
         setActionError(null);
       } catch (err: unknown) {
         setActionError(err instanceof Error ? err.message : String(err));
       }
     },
-    [state.startFen, state.moves, state.viewPly, state.terminationOverride, liveSnapshot, isTimed, clock],
+    [state.startFen, state.moves, state.terminationOverride, liveSnapshot, isTimed, clockCommitMove],
   );
 
   const engine = useEngineController({
-    adapter: adapterRef.current,
+    adapter: activeAdapter,
     ready: adapterReady,
     sessionId: state.gameSessionId,
     mode: state.mode,
@@ -359,14 +404,16 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     moves: state.moves,
     viewPly: state.viewPly,
     snapshot: viewSnapshot,
+    liveSnapshot,
     humanColor: state.humanColor,
     engineConfig: state.engineConfig,
     timeControl: state.timeControl,
     analysisRunning: state.analysisRunning,
     isTerminal: isLiveTerminal,
-    getClockTimes: clock.getRemainingTimes,
+    getClockTimes: getClockRemainingTimes,
     onEngineMove: handleEngineMove,
   });
+  cancelSearchRef.current = engine.cancelNow;
 
   const handleHumanMove = useCallback(
     (uci: string) => {
@@ -374,16 +421,25 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       if (!adapter || !state.startFen || !viewSnapshot) {
         return;
       }
-      engine.cancelNow();
+      cancelSearchRef.current();
       const baseMoves = state.moves.slice(0, state.viewPly);
       const nextMoves = [...baseMoves, uci];
       try {
         const nextSnap = adapter.inspectPosition(state.startFen, nextMoves);
-        if (isTimed && state.viewPly === state.moves.length && !isLiveTerminal) {
-          const { timedOut } = clock.commitMove(viewSnapshot.sideToMove);
+        const isFork = state.viewPly < state.moves.length;
+        const wasTimeout = state.terminationOverride?.kind === 'timeout';
+        if (isTimed && (isFork || wasTimeout || !isLiveTerminal)) {
+          if (isFork || wasTimeout) {
+            const restored = resolveRestoredClock(state.viewPly, wasTimeout);
+            restoreClockTimes(restored);
+            clockHistoryRef.current = clockHistoryRef.current.slice(0, state.viewPly + 1);
+            clockHistoryRef.current[state.viewPly] = { ...restored };
+          }
+          const { times, timedOut } = clockCommitMove(viewSnapshot.sideToMove);
           if (timedOut) {
             return;
           }
+          clockHistoryRef.current[nextMoves.length] = { ...times };
         }
         playSfx(classifyMoveSfx(viewSnapshot, nextSnap, uci), soundMutedRef.current);
         dispatch({ type: 'PLAY_MOVE', uci });
@@ -392,51 +448,78 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         setActionError(err instanceof Error ? err.message : String(err));
       }
     },
-    [state.startFen, state.moves, state.viewPly, viewSnapshot, engine, isTimed, isLiveTerminal, clock],
+    [
+      state.startFen,
+      state.moves,
+      state.viewPly,
+      state.terminationOverride,
+      viewSnapshot,
+      isTimed,
+      isLiveTerminal,
+      resolveRestoredClock,
+      restoreClockTimes,
+      clockCommitMove,
+    ],
   );
 
   const handleJumpToPly = useCallback(
     (ply: number) => {
-      engine.cancelNow();
+      if (state.mode === 'analysis') {
+        cancelSearchRef.current();
+      }
       dispatch({ type: 'JUMP_TO_PLY', ply });
     },
-    [engine],
+    [state.mode],
   );
 
   const handleStepPly = useCallback(
     (delta: -1 | 1) => {
-      engine.cancelNow();
+      if (state.mode === 'analysis') {
+        cancelSearchRef.current();
+      }
       dispatch({ type: 'STEP_PLY', delta });
     },
-    [engine],
+    [state.mode],
   );
 
   const handleJumpStart = useCallback(() => {
-    engine.cancelNow();
+    if (state.mode === 'analysis') {
+      cancelSearchRef.current();
+    }
     dispatch({ type: 'JUMP_START' });
-  }, [engine]);
+  }, [state.mode]);
 
   const handleJumpEnd = useCallback(() => {
-    engine.cancelNow();
+    if (state.mode === 'analysis') {
+      cancelSearchRef.current();
+    }
     dispatch({ type: 'JUMP_END' });
-  }, [engine]);
+  }, [state.mode]);
 
   const handleUndo = useCallback(() => {
-    engine.cancelNow();
+    cancelSearchRef.current();
+    if (hasTimeControl && state.viewPly > 0 && state.moves.length > 0) {
+      const targetPly = computeUndoTargetPly(state);
+      const wasTimeout = state.terminationOverride?.kind === 'timeout';
+      const restored = resolveRestoredClock(targetPly, wasTimeout);
+      clockHistoryRef.current = clockHistoryRef.current.slice(0, targetPly + 1);
+      clockHistoryRef.current[targetPly] = { ...restored };
+      restoreClockTimes(restored);
+    }
     dispatch({ type: 'UNDO' });
     setActionError(null);
-  }, [engine]);
+  }, [hasTimeControl, state, resolveRestoredClock, restoreClockTimes]);
 
   const handleResign = useCallback(() => {
     if (isLiveTerminal || !liveSnapshot || state.mode === 'analysis') {
       return;
     }
-    engine.cancelNow();
+    cancelSearchRef.current();
     const loser =
       state.mode === 'play_ai' ? state.humanColor : liveSnapshot.sideToMove;
     playSfx('game_over', soundMutedRef.current);
     dispatch({ type: 'RESIGN', loser });
-  }, [isLiveTerminal, liveSnapshot, state.mode, state.humanColor, engine]);
+  }, [isLiveTerminal, liveSnapshot, state.mode, state.humanColor]);
 
   const handleStartNewGame = useCallback(
     (config: {
@@ -446,7 +529,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       engineConfig: EngineConfig;
     }) => {
       const adapter = adapterRef.current;
-      engine.cancelNow();
+      cancelSearchRef.current();
       adapter?.clearHash();
       const resolvedHumanColor = resolveSideChoice(config.sideChoice);
       const startFen = adapter ? adapter.startposFen() : state.startFen;
@@ -461,7 +544,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       });
       setActionError(null);
     },
-    [engine, state.startFen],
+    [state.startFen],
   );
 
   const handleQuickNewGame = useCallback(() => {
@@ -470,22 +553,19 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
 
   const handleLoadPosition = useCallback(
     (newStartFen: string, uciMoves: string[]) => {
-      engine.cancelNow();
+      cancelSearchRef.current();
       adapterRef.current?.clearHash();
       dispatch({ type: 'LOAD_POSITION', startFen: newStartFen, uciMoves });
       setActionError(null);
     },
-    [engine],
+    [],
   );
 
-  const handleSetMode = useCallback(
-    (nextMode: GameMode) => {
-      engine.cancelNow();
-      dispatch({ type: 'SET_MODE', mode: nextMode });
-      setActionError(null);
-    },
-    [engine],
-  );
+  const handleSetMode = useCallback((nextMode: GameMode) => {
+    cancelSearchRef.current();
+    dispatch({ type: 'SET_MODE', mode: nextMode });
+    setActionError(null);
+  }, []);
 
   const closeActiveModal = useCallback(() => {
     setRulesOpen(false);
@@ -495,6 +575,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   useKeyboardShortcuts({
     mode: state.mode,
     modalOpen: rulesOpen || newGameOpen,
+    canToggleAnalysis: displayedOutcome.kind === 'ongoing',
     onStepBack: useCallback(() => handleStepPly(-1), [handleStepPly]),
     onStepForward: useCallback(() => handleStepPly(1), [handleStepPly]),
     onJumpStart: handleJumpStart,
@@ -688,38 +769,44 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             </div>
           )}
 
-          <div className="flex w-full items-stretch gap-2">
-            {isAnalysisMode && (
-              <div className="hidden py-[48px] sm:flex">
-                <EvalBar
-                  scoreCp={engine.whiteScoreCp}
-                  mateMoves={engine.whiteMateMoves}
-                  flipped={state.flipped}
-                  terminalStatus={evalBarTerminal}
-                  orientation="vertical"
-                />
-              </div>
-            )}
+          <div
+            className={`mx-auto flex w-full flex-col gap-1.5 sm:gap-2 ${
+              isAnalysisMode
+                ? 'sm:max-w-[676px] lg:max-w-[calc(min(70dvh,640px)+36px)]'
+                : 'sm:max-w-[640px] lg:max-w-[min(70dvh,640px)]'
+            }`}
+          >
+            <div className={`px-2.5 sm:px-0 ${isAnalysisMode ? 'sm:pl-9' : ''}`}>
+              <PlayerBar
+                label={labelForColor(topColor)}
+                color={topColor}
+                isActiveTurn={
+                  displayedOutcome.kind === 'ongoing' && activeTurnColor === topColor
+                }
+                thinking={
+                  state.mode === 'play_ai' &&
+                  engine.engineThinking &&
+                  topColor !== state.humanColor
+                }
+                clockMs={clockMsFor(topColor)}
+                lowTime={isTimed && !isLiveTerminal && (clockMsFor(topColor) ?? Infinity) < 10_000}
+              />
+            </div>
 
-            <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:gap-2">
-              <div className="px-2.5 sm:px-0">
-                <PlayerBar
-                  label={labelForColor(topColor)}
-                  color={topColor}
-                  isActiveTurn={
-                    displayedOutcome.kind === 'ongoing' && activeTurnColor === topColor
-                  }
-                  thinking={
-                    state.mode === 'play_ai' &&
-                    engine.engineThinking &&
-                    topColor !== state.humanColor
-                  }
-                  clockMs={clockMsFor(topColor)}
-                  lowTime={isTimed && !isLiveTerminal && (clockMsFor(topColor) ?? Infinity) < 10_000}
-                />
-              </div>
+            <div className="flex w-full items-stretch gap-2">
+              {isAnalysisMode && (
+                <div className="hidden sm:flex">
+                  <EvalBar
+                    scoreCp={engine.whiteScoreCp}
+                    mateMoves={engine.whiteMateMoves}
+                    flipped={state.flipped}
+                    terminalStatus={evalBarTerminal}
+                    orientation="vertical"
+                  />
+                </div>
+              )}
 
-              <div className="mx-auto w-full sm:max-w-[640px] lg:max-w-[min(70dvh,640px)]">
+              <div className="min-w-0 flex-1">
                 {initError && (
                   <div
                     className="mx-2.5 rounded border p-4 text-sm sm:mx-0"
@@ -758,23 +845,23 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                   />
                 )}
               </div>
+            </div>
 
-              <div className="px-2.5 sm:px-0">
-                <PlayerBar
-                  label={labelForColor(bottomColor)}
-                  color={bottomColor}
-                  isActiveTurn={
-                    displayedOutcome.kind === 'ongoing' && activeTurnColor === bottomColor
-                  }
-                  thinking={
-                    state.mode === 'play_ai' &&
-                    engine.engineThinking &&
-                    bottomColor !== state.humanColor
-                  }
-                  clockMs={clockMsFor(bottomColor)}
-                  lowTime={isTimed && !isLiveTerminal && (clockMsFor(bottomColor) ?? Infinity) < 10_000}
-                />
-              </div>
+            <div className={`px-2.5 sm:px-0 ${isAnalysisMode ? 'sm:pl-9' : ''}`}>
+              <PlayerBar
+                label={labelForColor(bottomColor)}
+                color={bottomColor}
+                isActiveTurn={
+                  displayedOutcome.kind === 'ongoing' && activeTurnColor === bottomColor
+                }
+                thinking={
+                  state.mode === 'play_ai' &&
+                  engine.engineThinking &&
+                  bottomColor !== state.humanColor
+                }
+                clockMs={clockMsFor(bottomColor)}
+                lowTime={isTimed && !isLiveTerminal && (clockMsFor(bottomColor) ?? Infinity) < 10_000}
+              />
             </div>
           </div>
 
@@ -939,9 +1026,11 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             ).map((tab) => (
               <button
                 key={tab.id}
+                id={`mobile-tab-${tab.id}`}
                 type="button"
                 role="tab"
                 aria-selected={mobileTab === tab.id}
+                aria-controls={`mobile-panel-${tab.id}`}
                 onClick={() => setMobileTab(tab.id)}
                 className="min-h-[44px] border-b-2 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
                 style={{
@@ -958,7 +1047,12 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
           </div>
 
           {/* Moves Panel */}
-          <div className={mobileTab === 'moves' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'}>
+          <div
+            id="mobile-panel-moves"
+            role="tabpanel"
+            aria-labelledby="mobile-tab-moves"
+            className={mobileTab === 'moves' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'}
+          >
             <MoveList
               movesSan={liveSnapshot?.historySan ?? []}
               movesUci={liveSnapshot?.historyUci ?? state.moves}
@@ -1028,6 +1122,9 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
 
           {/* Controls Panel */}
           <div
+            id="mobile-panel-controls"
+            role="tabpanel"
+            aria-labelledby="mobile-tab-controls"
             className={
               mobileTab === 'controls'
                 ? 'flex flex-col gap-2'
@@ -1049,7 +1146,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               <button
                 type="button"
                 onClick={handleResign}
-                className="min-h-[44px] rounded border px-3 text-xs font-semibold lg:hidden"
+                className="min-h-[44px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:hidden"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
                   borderColor: 'var(--status-mate)',
@@ -1062,9 +1159,14 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
           </div>
 
           {/* FEN & Move I/O */}
-          <div className={mobileTab === 'fen' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'}>
+          <div
+            id="mobile-panel-fen"
+            role="tabpanel"
+            aria-labelledby="mobile-tab-fen"
+            className={mobileTab === 'fen' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'}
+          >
             <FenMoveIO
-              adapter={adapterRef.current}
+              adapter={activeAdapter}
               currentFen={viewSnapshot?.fen ?? state.startFen}
               startFen={state.startFen}
               movesSan={liveSnapshot?.historySan ?? []}

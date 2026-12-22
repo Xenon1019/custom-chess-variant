@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use vanguard::variant::STARTPOS_FEN;
 use vanguard::{
-    evaluate_with_mode, format_san, parse_san, score_to_mate_moves, ClockFn, Color, DrawReason,
-    EvalMode, GameStatus, Move, Piece, Position, SearchLimits, Searcher, Square,
+    evaluate_with_mode, format_san, format_san_with_legal, parse_san, score_to_mate_moves, ClockFn,
+    Color, DrawReason, EvalMode, GameStatus, Move, Piece, Position, SearchLimits, Searcher, Square,
 };
 
 const DEFAULT_HASH_MB: usize = 16;
@@ -148,6 +148,21 @@ pub fn startpos_fen() -> String {
     STARTPOS_FEN.to_string()
 }
 
+/// Replays `start_fen` and `uci_moves` into a `Position` while preserving full Zobrist history
+/// without formatting SAN strings.
+pub fn replay_position_board(start_fen: &str, uci_moves: &[String]) -> Result<Position, String> {
+    let mut pos = Position::from_fen(start_fen).map_err(|e| format!("invalid FEN: {e}"))?;
+
+    for (idx, raw) in uci_moves.iter().enumerate() {
+        let mv = pos
+            .parse_uci_move(raw.trim())
+            .map_err(|e| format!("move {} ('{raw}'): {e}", idx + 1))?;
+        pos.make_move(mv);
+    }
+
+    Ok(pos)
+}
+
 /// Replays `start_fen` and `uci_moves` into a `Position` while preserving full Zobrist history.
 pub fn replay_position(
     start_fen: &str,
@@ -192,9 +207,10 @@ pub fn inspect_position(
         None
     };
 
-    let mut legal_moves = Vec::new();
-    for mv in pos.legal_moves() {
-        let san = format_san(&pos, mv)
+    let legal = pos.legal_moves();
+    let mut legal_moves = Vec::with_capacity(legal.len());
+    for &mv in &legal {
+        let san = format_san_with_legal(&pos, mv, &legal)
             .map_err(|e| format!("failed to format legal move {}: {e}", mv.to_uci()))?;
         legal_moves.push(LegalMoveDto {
             uci: mv.to_uci(),
@@ -266,7 +282,7 @@ pub fn parse_move_sequence(start_fen: &str, text: &str) -> Result<ParsedMovesDto
 }
 
 pub fn static_eval(start_fen: &str, uci_moves: &[String], use_nnue: bool) -> Result<i32, String> {
-    let (pos, _, _) = replay_position(start_fen, uci_moves)?;
+    let pos = replay_position_board(start_fen, uci_moves)?;
     let mode = if use_nnue {
         EvalMode::Nnue
     } else {
@@ -311,7 +327,39 @@ impl SearchEngine {
     where
         F: FnMut(&SearchInfoDto),
     {
-        let (pos, _, _) = replay_position(start_fen, uci_moves)?;
+        let pos = replay_position_board(start_fen, uci_moves)?;
+        match pos.game_status() {
+            GameStatus::Ongoing => {}
+            GameStatus::Draw(_) => {
+                return Ok(SearchResultDto {
+                    best_move_uci: None,
+                    best_move_san: None,
+                    score_cp: 0,
+                    mate_moves: None,
+                    depth: 0,
+                    seldepth: 0,
+                    nodes: 0,
+                    time_ms: 0,
+                    pv_uci: Vec::new(),
+                    pv_san: Vec::new(),
+                });
+            }
+            GameStatus::Checkmate { .. } | GameStatus::Stalemate { .. } => {
+                let score_cp = -vanguard::MATE_SCORE;
+                return Ok(SearchResultDto {
+                    best_move_uci: None,
+                    best_move_san: None,
+                    score_cp,
+                    mate_moves: score_to_mate_moves(score_cp),
+                    depth: 0,
+                    seldepth: 0,
+                    nodes: 0,
+                    time_ms: 0,
+                    pv_uci: Vec::new(),
+                    pv_san: Vec::new(),
+                });
+            }
+        }
         self.set_eval_mode(use_nnue);
 
         let limits = SearchLimits {

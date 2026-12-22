@@ -15,7 +15,17 @@ export interface AnalysisPanelProps {
   onChangeEvalMode: (mode: EvalMode) => void;
 }
 
-function formatScore(scoreCp: number | null, mateMoves: number | null): string {
+function formatScore(
+  scoreCp: number | null,
+  mateMoves: number | null,
+  terminalStatus?: GameStatusDto,
+): string {
+  if (terminalStatus && terminalStatus.kind !== 'ongoing') {
+    if (terminalStatus.kind === 'draw') {
+      return '0.00';
+    }
+    return terminalStatus.winner === 'w' ? '1-0' : '0-1';
+  }
   if (mateMoves !== null) {
     return `${mateMoves > 0 ? '+' : '-'}M${Math.abs(mateMoves)}`;
   }
@@ -77,7 +87,7 @@ export function AnalysisPanel({
             className="font-mono-tabular inline-block min-w-[6.5ch] shrink-0 text-base font-bold"
             style={{ color: 'var(--text-primary)' }}
           >
-            {formatScore(whiteScoreCp, whiteMateMoves)}
+            {formatScore(whiteScoreCp, whiteMateMoves, terminalStatus)}
           </span>
           <span
             className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"

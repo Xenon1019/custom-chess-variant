@@ -38,6 +38,7 @@ export interface UseChessClockResult {
   times: ClockTimes;
   getRemainingTimes: () => ClockTimes;
   commitMove: (mover: ColorCode) => CommitMoveResult;
+  restoreTimes: (nextTimes: ClockTimes) => void;
 }
 
 const defaultNow = (): number => performance.now();
@@ -84,6 +85,8 @@ export function useChessClock({
   const turnStartRef = useRef<number | null>(null);
   const turnColorRef = useRef<ColorCode>(activeColor);
   const flaggedRef = useRef(timedOut);
+  const runningPropRef = useRef(enabled && running);
+  runningPropRef.current = enabled && running;
   const runningRef = useRef(enabled && running && !timedOut);
   const nowFnRef = useRef(nowFn);
   nowFnRef.current = nowFn;
@@ -234,6 +237,18 @@ export function useChessClock({
     [enabled, incMs],
   );
 
+  const restoreTimes = useCallback((nextTimes: ClockTimes): void => {
+    const safe: ClockTimes = {
+      wMs: Math.max(0, Number.isFinite(nextTimes.wMs) ? nextTimes.wMs : 0),
+      bMs: Math.max(0, Number.isFinite(nextTimes.bMs) ? nextTimes.bMs : 0),
+    };
+    baseTimesRef.current = safe;
+    flaggedRef.current = false;
+    runningRef.current = runningPropRef.current;
+    turnStartRef.current = runningRef.current ? nowFnRef.current() : null;
+    setTimes(safe);
+  }, []);
+
   // Avoid flashing stale 0:00.0 for one frame when switching from Unlimited -> timed preset.
   const displayedTimes =
     resetKeyRef.current !== currentResetKey
@@ -244,5 +259,6 @@ export function useChessClock({
     times: displayedTimes,
     getRemainingTimes: computeCurrentTimes,
     commitMove,
+    restoreTimes,
   };
 }

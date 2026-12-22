@@ -227,3 +227,57 @@ fn search_engine_streams_pv_uses_clock_and_toggles_eval_mode() {
     let hce_val = static_eval(STARTPOS_FEN, &[], false).unwrap();
     assert!(nnue_val.abs() < 2000 && hce_val.abs() < 2000);
 }
+
+#[test]
+fn search_on_terminal_positions_returns_no_move() {
+    let mut engine = SearchEngine::new(Some(8));
+    let terminal_fens = [
+        "7k/6Q1/6K1/8/8/8/8/8 b - - 0 1", // checkmate
+        "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1", // stalemate loss
+        "7k/8/6K1/8/8/8/8/8 w - - 0 1",   // draw (insufficient material)
+    ];
+
+    for fen in terminal_fens {
+        let res = engine
+            .search(
+                fen,
+                &[],
+                &SearchLimitsDto {
+                    max_depth: Some(2),
+                    ..Default::default()
+                },
+                true,
+                None,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(res.best_move_uci, None, "expected no move for {fen}");
+        assert_eq!(res.best_move_san, None, "expected no SAN move for {fen}");
+        assert!(res.pv_uci.is_empty(), "expected empty PV for {fen}");
+        assert!(res.pv_san.is_empty(), "expected empty PV SAN for {fen}");
+    }
+}
+
+#[test]
+fn parse_move_sequence_handles_edge_cases() {
+    // Empty / whitespace / comments / result token only.
+    let empty = parse_move_sequence(STARTPOS_FEN, "  {comment}\n; line comment\n1-0  ").unwrap();
+    assert!(empty.uci_moves.is_empty());
+    assert!(empty.san_moves.is_empty());
+
+    // Nested brace comments and NAG annotations.
+    let nested =
+        parse_move_sequence(STARTPOS_FEN, "1. d3!? {outer {inner} end} e6!!").unwrap();
+    assert_eq!(nested.uci_moves, vec!["d2d3", "e7e6"]);
+    assert_eq!(nested.san_moves, vec!["d3", "e6"]);
+
+    // Black move-number prefix from a black-to-move FEN.
+    let black_fen = "rnbqkbnr/pppppppp/8/8/8/3P4/PPP1PPPP/RNBKQBNR b - - 0 1";
+    let black_seq = parse_move_sequence(black_fen, "1...d6 2. e3").unwrap();
+    assert_eq!(black_seq.uci_moves, vec!["d7d6", "e2e3"]);
+    assert_eq!(black_seq.san_moves, vec!["d6", "e3"]);
+
+    // Illegal move mid-sequence reports ply 2.
+    let err = parse_move_sequence(STARTPOS_FEN, "1. d3 e1e8").unwrap_err();
+    assert!(err.contains("ply 2"), "unexpected error: {err}");
+}

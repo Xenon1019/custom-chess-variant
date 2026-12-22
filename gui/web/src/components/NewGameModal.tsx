@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useModalFocus } from '../hooks/useModalFocus';
+import { clampDepth, clampMovetimeMs } from '../state/gameReducer';
 import {
   TIME_CONTROL_PRESETS,
   type EngineConfig,
@@ -33,25 +35,38 @@ export function NewGameModal({
   onStart,
   onClose,
 }: NewGameModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(open, dialogRef);
+
   const [mode, setMode] = useState<GameMode>(initialMode);
   const [sideChoice, setSideChoice] = useState<SideChoice>(initialSideChoice);
   const [tcPreset, setTcPreset] = useState<TimeControlPresetId>(initialTimeControl.preset);
-  const [customMinutes, setCustomMinutes] = useState(
-    Math.max(1, Math.round(initialTimeControl.baseMs / 60_000) || 3),
+  const [customMinutesDraft, setCustomMinutesDraft] = useState(
+    String(Math.max(1, Math.round(initialTimeControl.baseMs / 60_000) || 3)),
   );
-  const [customIncSec, setCustomIncSec] = useState(
-    Math.round(initialTimeControl.incMs / 1000),
+  const [customIncSecDraft, setCustomIncSecDraft] = useState(
+    String(Math.round(initialTimeControl.incMs / 1000)),
   );
   const [engineConfig, setEngineConfig] = useState<EngineConfig>(initialEngineConfig);
+  const [customDepthDraft, setCustomDepthDraft] = useState(
+    String(initialEngineConfig.customDepth),
+  );
+  const [customMovetimeDraft, setCustomMovetimeDraft] = useState(
+    String(initialEngineConfig.customMovetimeMs),
+  );
 
   useEffect(() => {
     if (open) {
       setMode(initialMode);
       setSideChoice(initialSideChoice);
       setTcPreset(initialTimeControl.preset);
-      setCustomMinutes(Math.max(1, Math.round(initialTimeControl.baseMs / 60_000) || 3));
-      setCustomIncSec(Math.round(initialTimeControl.incMs / 1000));
+      setCustomMinutesDraft(
+        String(Math.max(1, Math.round(initialTimeControl.baseMs / 60_000) || 3)),
+      );
+      setCustomIncSecDraft(String(Math.round(initialTimeControl.incMs / 1000)));
       setEngineConfig(initialEngineConfig);
+      setCustomDepthDraft(String(initialEngineConfig.customDepth));
+      setCustomMovetimeDraft(String(initialEngineConfig.customMovetimeMs));
     }
   }, [open, initialMode, initialSideChoice, initialTimeControl, initialEngineConfig]);
 
@@ -59,21 +74,44 @@ export function NewGameModal({
     return null;
   }
 
+  const parseMinutes = (raw: string): number => {
+    const parsed = raw.trim() === '' ? 1 : Number(raw);
+    const safe = Number.isFinite(parsed) ? parsed : 3;
+    return Math.max(1, Math.min(180, Math.round(safe)));
+  };
+
+  const parseIncSec = (raw: string): number => {
+    const parsed = raw.trim() === '' ? 0 : Number(raw);
+    const safe = Number.isFinite(parsed) ? parsed : 0;
+    return Math.max(0, Math.min(60, Math.round(safe)));
+  };
+
   const handleConfirm = () => {
-    const safeMinutes = Number.isFinite(customMinutes) ? customMinutes : 3;
-    const safeInc = Number.isFinite(customIncSec) ? customIncSec : 0;
+    const safeMinutes = parseMinutes(customMinutesDraft);
+    const safeInc = parseIncSec(customIncSecDraft);
+    const finalEngineConfig: EngineConfig = {
+      ...engineConfig,
+      customDepth: clampDepth(
+        customDepthDraft.trim() === '' ? engineConfig.customDepth : Number(customDepthDraft),
+      ),
+      customMovetimeMs: clampMovetimeMs(
+        customMovetimeDraft.trim() === ''
+          ? engineConfig.customMovetimeMs
+          : Number(customMovetimeDraft),
+      ),
+    };
     const timeControl: TimeControlConfig =
       mode === 'analysis'
         ? TIME_CONTROL_PRESETS.unlimited
         : tcPreset === 'custom'
           ? {
               preset: 'custom',
-              baseMs: Math.max(1, Math.min(180, Math.round(safeMinutes))) * 60_000,
-              incMs: Math.max(0, Math.min(60, Math.round(safeInc))) * 1000,
+              baseMs: safeMinutes * 60_000,
+              incMs: safeInc * 1000,
             }
           : TIME_CONTROL_PRESETS[tcPreset];
 
-    onStart({ mode, sideChoice, timeControl, engineConfig });
+    onStart({ mode, sideChoice, timeControl, engineConfig: finalEngineConfig });
     onClose();
   };
 
@@ -83,10 +121,12 @@ export function NewGameModal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-labelledby="new-game-title"
-        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-lg border p-5 shadow-2xl"
+        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-lg border p-5 shadow-2xl focus:outline-none"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -98,7 +138,7 @@ export function NewGameModal({
             type="button"
             onClick={onClose}
             aria-label="Close new game dialog"
-            className="min-h-[44px] min-w-[44px] rounded text-lg leading-none lg:min-h-[36px] lg:min-w-[36px]"
+            className="min-h-[44px] min-w-[44px] rounded text-lg leading-none transition-colors hover:brightness-125 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px] lg:min-w-[36px]"
             style={{ color: 'var(--text-muted)' }}
           >
             &times;
@@ -110,7 +150,7 @@ export function NewGameModal({
             <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
               Mode
             </span>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Game mode">
               {(
                 [
                   { id: 'play_ai', label: 'vs Vanguard' },
@@ -121,8 +161,9 @@ export function NewGameModal({
                 <button
                   key={opt.id}
                   type="button"
+                  aria-pressed={mode === opt.id}
                   onClick={() => setMode(opt.id)}
-                  className="min-h-[44px] rounded border px-2 text-xs font-semibold transition-colors lg:min-h-[40px]"
+                  className="min-h-[44px] rounded border px-2 text-xs font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[40px]"
                   style={{
                     backgroundColor:
                       mode === opt.id ? 'var(--accent)' : 'var(--bg-elevated)',
@@ -142,7 +183,7 @@ export function NewGameModal({
               <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
                 Play as
               </span>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Side choice">
                 {(
                   [
                     { id: 'w', label: 'White' },
@@ -153,8 +194,9 @@ export function NewGameModal({
                   <button
                     key={opt.id}
                     type="button"
+                    aria-pressed={sideChoice === opt.id}
                     onClick={() => setSideChoice(opt.id)}
-                    className="min-h-[44px] rounded border px-2 text-xs font-semibold lg:min-h-[40px]"
+                    className="min-h-[44px] rounded border px-2 text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[40px]"
                     style={{
                       backgroundColor:
                         sideChoice === opt.id ? 'var(--accent)' : 'var(--bg-elevated)',
@@ -175,13 +217,15 @@ export function NewGameModal({
               <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
                 Clock
               </span>
-              <div className="grid grid-cols-5 gap-1.5">
+              <div className="grid grid-cols-5 gap-1.5" role="group" aria-label="Time control">
                 {(['unlimited', '3+2', '5+0', '10+5', 'custom'] as const).map((preset) => (
                   <button
                     key={preset}
                     type="button"
+                    aria-pressed={tcPreset === preset}
+                    aria-label={preset === 'unlimited' ? 'Unlimited' : undefined}
                     onClick={() => setTcPreset(preset)}
-                    className="min-h-[44px] rounded border px-1 text-xs font-semibold lg:min-h-[38px]"
+                    className="min-h-[44px] rounded border px-1 text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[38px]"
                     style={{
                       backgroundColor:
                         tcPreset === preset ? 'var(--accent)' : 'var(--bg-elevated)',
@@ -202,8 +246,9 @@ export function NewGameModal({
                       type="number"
                       min={1}
                       max={180}
-                      value={customMinutes}
-                      onChange={(e) => setCustomMinutes(Number(e.target.value))}
+                      value={customMinutesDraft}
+                      onChange={(e) => setCustomMinutesDraft(e.target.value)}
+                      onBlur={() => setCustomMinutesDraft(String(parseMinutes(customMinutesDraft)))}
                       className="font-mono-tabular min-h-[44px] w-16 rounded border px-2 py-1 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
                       style={{
                         backgroundColor: 'var(--bg-app)',
@@ -218,8 +263,9 @@ export function NewGameModal({
                       type="number"
                       min={0}
                       max={60}
-                      value={customIncSec}
-                      onChange={(e) => setCustomIncSec(Number(e.target.value))}
+                      value={customIncSecDraft}
+                      onChange={(e) => setCustomIncSecDraft(e.target.value)}
+                      onBlur={() => setCustomIncSecDraft(String(parseIncSec(customIncSecDraft)))}
                       className="font-mono-tabular min-h-[44px] w-16 rounded border px-2 py-1 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
                       style={{
                         backgroundColor: 'var(--bg-app)',
@@ -246,7 +292,7 @@ export function NewGameModal({
                         strength: e.target.value as StrengthPreset,
                       }))
                     }
-                    className="min-h-[44px] rounded border px-2 text-xs font-medium lg:min-h-[38px]"
+                    className="min-h-[44px] rounded border px-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[38px]"
                     style={{
                       backgroundColor: 'var(--bg-elevated)',
                       borderColor: 'var(--border)',
@@ -270,7 +316,7 @@ export function NewGameModal({
                       evalMode: e.target.value as 'nnue' | 'hce',
                     }))
                   }
-                  className="min-h-[44px] rounded border px-2 text-xs font-medium lg:min-h-[38px]"
+                  className="min-h-[44px] rounded border px-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[38px]"
                   style={{
                     backgroundColor: 'var(--bg-elevated)',
                     borderColor: 'var(--border)',
@@ -287,6 +333,7 @@ export function NewGameModal({
           {mode === 'play_ai' && engineConfig.strength === 'custom' && (
             <div className="flex items-center gap-2">
               <select
+                aria-label="Custom limit type"
                 value={engineConfig.customLimitMode}
                 onChange={(e) =>
                   setEngineConfig((prev) => ({
@@ -294,7 +341,7 @@ export function NewGameModal({
                     customLimitMode: e.target.value as 'depth' | 'movetime',
                   }))
                 }
-                className="min-h-[36px] rounded border px-2 text-xs"
+                className="min-h-[44px] rounded border px-2 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
                 style={{
                   backgroundColor: 'var(--bg-elevated)',
                   borderColor: 'var(--border)',
@@ -309,14 +356,19 @@ export function NewGameModal({
                   type="number"
                   min={1}
                   max={16}
-                  value={engineConfig.customDepth}
-                  onChange={(e) =>
-                    setEngineConfig((prev) => ({
-                      ...prev,
-                      customDepth: Number(e.target.value),
-                    }))
-                  }
-                  className="font-mono-tabular min-h-[36px] w-20 rounded border px-2 text-xs"
+                  aria-label="Custom search depth"
+                  value={customDepthDraft}
+                  onChange={(e) => setCustomDepthDraft(e.target.value)}
+                  onBlur={() => {
+                    const clamped = clampDepth(
+                      customDepthDraft.trim() === ''
+                        ? engineConfig.customDepth
+                        : Number(customDepthDraft),
+                    );
+                    setCustomDepthDraft(String(clamped));
+                    setEngineConfig((prev) => ({ ...prev, customDepth: clamped }));
+                  }}
+                  className="font-mono-tabular min-h-[44px] w-20 rounded border px-2 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
                   style={{
                     backgroundColor: 'var(--bg-app)',
                     borderColor: 'var(--border)',
@@ -329,14 +381,19 @@ export function NewGameModal({
                   min={50}
                   max={10000}
                   step={50}
-                  value={engineConfig.customMovetimeMs}
-                  onChange={(e) =>
-                    setEngineConfig((prev) => ({
-                      ...prev,
-                      customMovetimeMs: Number(e.target.value),
-                    }))
-                  }
-                  className="font-mono-tabular min-h-[36px] w-24 rounded border px-2 text-xs"
+                  aria-label="Custom movetime ms"
+                  value={customMovetimeDraft}
+                  onChange={(e) => setCustomMovetimeDraft(e.target.value)}
+                  onBlur={() => {
+                    const clamped = clampMovetimeMs(
+                      customMovetimeDraft.trim() === ''
+                        ? engineConfig.customMovetimeMs
+                        : Number(customMovetimeDraft),
+                    );
+                    setCustomMovetimeDraft(String(clamped));
+                    setEngineConfig((prev) => ({ ...prev, customMovetimeMs: clamped }));
+                  }}
+                  className="font-mono-tabular min-h-[44px] w-24 rounded border px-2 text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
                   style={{
                     backgroundColor: 'var(--bg-app)',
                     borderColor: 'var(--border)',
@@ -351,7 +408,7 @@ export function NewGameModal({
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] rounded border px-4 text-sm font-medium lg:min-h-[40px]"
+              className="min-h-[44px] rounded border px-4 text-sm font-medium transition-colors hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[40px]"
               style={{
                 backgroundColor: 'var(--bg-elevated)',
                 borderColor: 'var(--border)',

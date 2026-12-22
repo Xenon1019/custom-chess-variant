@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import type {
+  CSSProperties,
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+} from 'react';
 import type { LegalMoveDto, PieceDto, PositionSnapshot } from '../../engine';
 import { BOARD_THEMES, type BoardThemeId } from '../../theme/boardThemes';
 import { BestMoveArrow } from './BestMoveArrow';
@@ -50,6 +54,7 @@ interface DragState {
   clientY: number;
   squareSize: number;
   active: boolean;
+  wasSelectedOnDown: boolean;
 }
 
 export function Board({
@@ -63,15 +68,30 @@ export function Board({
 }: BoardProps) {
   const theme = BOARD_THEMES[themeId];
   const boardRef = useRef<HTMLDivElement | null>(null);
+  const squareBtnRefs = useRef<Array<HTMLButtonElement | null>>(Array(64).fill(null));
   const droppedRef = useRef<{ from: number; to: number; ply: number } | null>(null);
+  const ply = snapshot.historyUci.length;
+  const prevPlyRef = useRef(ply);
+  const animatePlyRef = useRef(-1);
   const [selectedSq, setSelectedSq] = useState<number | null>(null);
+  const [focusedSq, setFocusedSq] = useState<number>(3); // d1 (White King in Vanguard)
   const [drag, setDrag] = useState<DragState | null>(null);
+
+  const isForwardStep =
+    ply === prevPlyRef.current ? animatePlyRef.current === ply : ply === prevPlyRef.current + 1;
+
+  useEffect(() => {
+    if (ply !== prevPlyRef.current) {
+      animatePlyRef.current = ply === prevPlyRef.current + 1 ? ply : -1;
+      prevPlyRef.current = ply;
+    }
+  }, [ply]);
 
   // Clear selection whenever the position changes (new move, undo, history jump, or new game).
   useEffect(() => {
     setSelectedSq(null);
     setDrag(null);
-  }, [snapshot.fen, snapshot.historyUci.length]);
+  }, [snapshot.fen, ply]);
 
   const legalByOrigin = useMemo(() => {
     const map = new Map<number, LegalMoveDto[]>();
@@ -128,11 +148,88 @@ export function Board({
     return rank * 8 + file;
   };
 
+  const activateSquare = (sq: number) => {
+    if (!interactive) {
+      return;
+    }
+    if (selectedSq !== null) {
+      const targetMove = targetsForSelected.get(sq);
+      if (targetMove) {
+        commitMove(targetMove, false);
+        return;
+      }
+      if (selectedSq === sq) {
+        setSelectedSq(null);
+        return;
+      }
+    }
+    const piece = snapshot.board[sq];
+    if (piece && piece.color === snapshot.sideToMove) {
+      setSelectedSq(sq);
+    } else {
+      setSelectedSq(null);
+    }
+  };
+
+  const handleSquareKeyDown = (
+    event: ReactKeyboardEvent<HTMLButtonElement>,
+    sq: number,
+  ) => {
+    const file = sq & 7;
+    const rank = sq >> 3;
+    let nextSq: number | null = null;
+
+    switch (event.key) {
+      case 'ArrowLeft':
+        nextSq = flipped
+          ? file < 7 ? rank * 8 + (file + 1) : sq
+          : file > 0 ? rank * 8 + (file - 1) : sq;
+        break;
+      case 'ArrowRight':
+        nextSq = flipped
+          ? file > 0 ? rank * 8 + (file - 1) : sq
+          : file < 7 ? rank * 8 + (file + 1) : sq;
+        break;
+      case 'ArrowUp':
+        nextSq = flipped
+          ? rank > 0 ? (rank - 1) * 8 + file : sq
+          : rank < 7 ? (rank + 1) * 8 + file : sq;
+        break;
+      case 'ArrowDown':
+        nextSq = flipped
+          ? rank < 7 ? (rank + 1) * 8 + file : sq
+          : rank > 0 ? (rank - 1) * 8 + file : sq;
+        break;
+      case 'Enter':
+      case ' ':
+        event.preventDefault();
+        event.stopPropagation();
+        activateSquare(sq);
+        return;
+      case 'Escape':
+        if (selectedSq !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSelectedSq(null);
+        }
+        return;
+      default:
+        return;
+    }
+
+    if (nextSq !== null) {
+      event.preventDefault();
+      event.stopPropagation();
+      setFocusedSq(nextSq);
+      squareBtnRefs.current[nextSq]?.focus();
+    }
+  };
+
   const handleSquarePointerDown = (
     event: ReactPointerEvent<HTMLButtonElement>,
     sq: number,
   ) => {
-    if (!interactive || event.button !== 0) {
+    if (!interactive || event.isPrimary === false || event.button !== 0 || drag?.active) {
       return;
     }
 
@@ -149,7 +246,9 @@ export function Board({
     if (piece && piece.color === snapshot.sideToMove) {
       const rect = boardRef.current?.getBoundingClientRect();
       const squareSize = rect && rect.width > 0 ? rect.width / 8 : 56;
+      const wasSelectedOnDown = selectedSq === sq;
       setSelectedSq(sq);
+      setFocusedSq(sq);
       setDrag({
         pointerId: event.pointerId,
         fromSq: sq,
@@ -160,6 +259,7 @@ export function Board({
         clientY: event.clientY,
         squareSize,
         active: false,
+        wasSelectedOnDown,
       });
       if (typeof boardRef.current?.setPointerCapture === 'function') {
         try {
@@ -206,6 +306,9 @@ export function Board({
       }
       setDrag(null);
     } else {
+      if (drag.wasSelectedOnDown) {
+        setSelectedSq(null);
+      }
       setDrag(null);
     }
   };
@@ -215,12 +318,13 @@ export function Board({
   };
 
   const shouldSlideLastMove =
+    isForwardStep &&
     lastMove !== null &&
     !(
       droppedRef.current &&
       droppedRef.current.from === lastMove.from &&
       droppedRef.current.to === lastMove.to &&
-      droppedRef.current.ply === snapshot.historyUci.length
+      droppedRef.current.ply === ply
     );
 
   let slideStyle: CSSProperties | undefined;
@@ -233,8 +337,9 @@ export function Board({
     };
   }
 
-  const squares = [];
+  const rows = [];
   for (let row = 0; row < 8; row++) {
+    const cells = [];
     for (let col = 0; col < 8; col++) {
       const file = flipped ? 7 - col : col;
       const rank = flipped ? row : 7 - row;
@@ -250,104 +355,120 @@ export function Board({
       const isSlidingPiece =
         shouldSlideLastMove && lastMove !== null && lastMove.to === sq && piece !== null;
 
-      squares.push(
-        <button
+      cells.push(
+        <div
           key={sq}
-          type="button"
-          data-square={algebraic}
-          data-piece={piece ? `${piece.color}${piece.piece}` : undefined}
-          aria-label={
-            piece
-              ? `${algebraic} ${piece.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[piece.piece]}`
-              : algebraic
-          }
-          onPointerDown={(e) => handleSquarePointerDown(e, sq)}
-          className="relative flex aspect-square w-full items-center justify-center p-0 select-none focus:outline-none focus-visible:z-30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
-          style={{
-            backgroundColor: isLight ? theme.light : theme.dark,
-            cursor: interactive && piece?.color === snapshot.sideToMove ? 'grab' : targetMove ? 'pointer' : 'default',
-          }}
+          role="gridcell"
+          className="relative flex aspect-square w-full"
         >
-          {isLast && (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0"
-              style={{ backgroundColor: theme.lastMove }}
-            />
-          )}
+          <button
+            ref={(el) => {
+              squareBtnRefs.current[sq] = el;
+            }}
+            type="button"
+            tabIndex={sq === focusedSq ? 0 : -1}
+            data-square={algebraic}
+            data-piece={piece ? `${piece.color}${piece.piece}` : undefined}
+            aria-label={
+              piece
+                ? `${algebraic} ${piece.color === 'w' ? 'White' : 'Black'} ${PIECE_NAMES[piece.piece]}`
+                : algebraic
+            }
+            onFocus={() => setFocusedSq(sq)}
+            onKeyDown={(e) => handleSquareKeyDown(e, sq)}
+            onPointerDown={(e) => handleSquarePointerDown(e, sq)}
+            className="relative flex h-full w-full items-center justify-center p-0 select-none focus:outline-none focus-visible:z-30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
+            style={{
+              backgroundColor: isLight ? theme.light : theme.dark,
+              cursor: interactive && piece?.color === snapshot.sideToMove ? 'grab' : targetMove ? 'pointer' : 'default',
+            }}
+          >
+            {isLast && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{ backgroundColor: theme.lastMove }}
+              />
+            )}
 
-          {isSelected && (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0"
-              style={{ backgroundColor: theme.selected }}
-            />
-          )}
+            {isSelected && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{ backgroundColor: theme.selected }}
+              />
+            )}
 
-          {isCheck && (
-            <span
-              aria-hidden="true"
-              data-check="true"
-              className="pointer-events-none absolute inset-0"
-              style={{
-                background:
-                  'radial-gradient(circle at center, rgba(224, 62, 62, 0.92) 0%, rgba(201, 74, 74, 0.55) 48%, rgba(201, 74, 74, 0) 78%)',
-              }}
-            />
-          )}
+            {isCheck && (
+              <span
+                aria-hidden="true"
+                data-check="true"
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  background:
+                    'radial-gradient(circle at center, rgba(224, 62, 62, 0.92) 0%, rgba(201, 74, 74, 0.55) 48%, rgba(201, 74, 74, 0) 78%)',
+                }}
+              />
+            )}
 
-          {col === 0 && (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-[2px] left-[3px] text-[10px] leading-none font-semibold"
-              style={{ color: isLight ? theme.coordOnLight : theme.coordOnDark }}
-            >
-              {rank + 1}
-            </span>
-          )}
+            {col === 0 && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-[2px] left-[3px] text-[10px] leading-none font-semibold"
+                style={{ color: isLight ? theme.coordOnLight : theme.coordOnDark }}
+              >
+                {rank + 1}
+              </span>
+            )}
 
-          {row === 7 && (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute right-[3px] bottom-[2px] text-[10px] leading-none font-semibold"
-              style={{ color: isLight ? theme.coordOnLight : theme.coordOnDark }}
-            >
-              {FILES[file]}
-            </span>
-          )}
+            {row === 7 && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute right-[3px] bottom-[2px] text-[10px] leading-none font-semibold"
+                style={{ color: isLight ? theme.coordOnLight : theme.coordOnDark }}
+              >
+                {FILES[file]}
+              </span>
+            )}
 
-          {piece && (
-            <div
-              key={isSlidingPiece ? `slide-${snapshot.historyUci.length}-${sq}` : `p-${sq}`}
-              className={`pointer-events-none z-10 h-[86%] w-[86%] select-none ${
-                isSlidingPiece ? 'piece-slide' : ''
-              } ${isDraggedOrigin ? 'opacity-25' : 'opacity-100'}`}
-              style={isSlidingPiece ? slideStyle : undefined}
-            >
-              <PieceIcon color={piece.color} piece={piece.piece} className="h-full w-full" />
-            </div>
-          )}
+            {piece && (
+              <div
+                key={isSlidingPiece ? `slide-${ply}-${sq}` : `p-${sq}`}
+                className={`pointer-events-none z-10 h-[86%] w-[86%] select-none ${
+                  isSlidingPiece ? 'piece-slide' : ''
+                } ${isDraggedOrigin ? 'opacity-25' : 'opacity-100'}`}
+                style={isSlidingPiece ? slideStyle : undefined}
+              >
+                <PieceIcon color={piece.color} piece={piece.piece} className="h-full w-full" />
+              </div>
+            )}
 
-          {targetMove && !targetMove.isCapture && (
-            <span
-              aria-hidden="true"
-              data-legal-dot={algebraic}
-              className="pointer-events-none z-20 h-[26%] w-[26%] rounded-full"
-              style={{ backgroundColor: 'rgba(0, 0, 0, 0.22)' }}
-            />
-          )}
+            {targetMove && !targetMove.isCapture && (
+              <span
+                aria-hidden="true"
+                data-legal-dot={algebraic}
+                className="pointer-events-none z-20 h-[26%] w-[26%] rounded-full"
+                style={{ backgroundColor: 'rgba(0, 0, 0, 0.22)' }}
+              />
+            )}
 
-          {targetMove && targetMove.isCapture && (
-            <span
-              aria-hidden="true"
-              data-legal-capture={algebraic}
-              className="pointer-events-none absolute inset-[6%] z-20 rounded-full"
-              style={{ border: '4px solid rgba(0, 0, 0, 0.26)' }}
-            />
-          )}
-        </button>,
+            {targetMove && targetMove.isCapture && (
+              <span
+                aria-hidden="true"
+                data-legal-capture={algebraic}
+                className="pointer-events-none absolute inset-[6%] z-20 rounded-full"
+                style={{ border: '4px solid rgba(0, 0, 0, 0.26)' }}
+              />
+            )}
+          </button>
+        </div>,
       );
     }
+    rows.push(
+      <div key={row} role="row" className="contents">
+        {cells}
+      </div>,
+    );
   }
 
   return (
@@ -367,7 +488,7 @@ export function Board({
         onPointerCancel={handleBoardPointerCancel}
         onLostPointerCapture={handleBoardPointerCancel}
       >
-        {squares}
+        {rows}
       </div>
 
       <BestMoveArrow arrow={bestMoveArrow} flipped={flipped} />

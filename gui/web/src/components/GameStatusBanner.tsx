@@ -12,7 +12,14 @@ const DRAW_REASON_LABELS = {
 
 export function GameStatusBanner({ outcome }: GameStatusBannerProps) {
   if (outcome.kind === 'ongoing') {
-    return null;
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+      />
+    );
   }
 
   let bg = 'var(--status-draw)';
@@ -67,6 +74,8 @@ export function GameStatusBanner({ outcome }: GameStatusBannerProps) {
   return (
     <div
       role="status"
+      aria-live="polite"
+      aria-atomic="true"
       data-banner-kind={outcome.kind}
       className="rounded-md px-3.5 py-2.5 shadow-sm"
       style={{ backgroundColor: bg, color: fg }}

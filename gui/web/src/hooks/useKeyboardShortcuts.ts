@@ -4,6 +4,7 @@ import type { GameMode } from '../state/gameTypes';
 export interface UseKeyboardShortcutsOptions {
   mode: GameMode;
   modalOpen: boolean;
+  canToggleAnalysis?: boolean;
   onStepBack: () => void;
   onStepForward: () => void;
   onJumpStart: () => void;
@@ -33,9 +34,14 @@ function isButtonTarget(target: EventTarget | null): boolean {
   return target.tagName === 'BUTTON' || target.closest('button') !== null;
 }
 
+function isInsideGrid(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target.closest('[role="grid"]') !== null;
+}
+
 export function useKeyboardShortcuts({
   mode,
   modalOpen,
+  canToggleAnalysis = true,
   onStepBack,
   onStepForward,
   onJumpStart,
@@ -60,22 +66,32 @@ export function useKeyboardShortcuts({
         return;
       }
 
+      const inGrid = isInsideGrid(e.target);
+
       switch (e.key) {
         case 'ArrowLeft':
-          e.preventDefault();
-          onStepBack();
+          if (!inGrid) {
+            e.preventDefault();
+            onStepBack();
+          }
           break;
         case 'ArrowRight':
-          e.preventDefault();
-          onStepForward();
+          if (!inGrid) {
+            e.preventDefault();
+            onStepForward();
+          }
           break;
         case 'Home':
-          e.preventDefault();
-          onJumpStart();
+          if (!inGrid) {
+            e.preventDefault();
+            onJumpStart();
+          }
           break;
         case 'End':
-          e.preventDefault();
-          onJumpEnd();
+          if (!inGrid) {
+            e.preventDefault();
+            onJumpEnd();
+          }
           break;
         case 'f':
         case 'F':
@@ -83,7 +99,7 @@ export function useKeyboardShortcuts({
           onFlip();
           break;
         case ' ':
-          if (mode === 'analysis' && !isButtonTarget(e.target)) {
+          if (mode === 'analysis' && canToggleAnalysis && !inGrid && !isButtonTarget(e.target)) {
             e.preventDefault();
             onToggleAnalysis();
           }
@@ -98,6 +114,7 @@ export function useKeyboardShortcuts({
   }, [
     mode,
     modalOpen,
+    canToggleAnalysis,
     onStepBack,
     onStepForward,
     onJumpStart,

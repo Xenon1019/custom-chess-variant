@@ -92,4 +92,123 @@ describe('Board', () => {
     expect(squares[63].getAttribute('data-square')).toBe('a8');
     expect(container.querySelector('[data-square="d1"] [data-check="true"]')).toBeInTheDocument();
   });
+
+  it('exposes valid ARIA grid/row/gridcell structure and supports keyboard navigation and moves', () => {
+    const onMove = vi.fn();
+    const { container } = render(
+      <Board
+        snapshot={makeStartposSnapshot()}
+        flipped={false}
+        themeId="slate"
+        lastMove={null}
+        onMove={onMove}
+      />,
+    );
+
+    const grid = screen.getByRole('grid', { name: 'Vanguard chessboard' });
+    expect(grid.querySelectorAll('[role="row"]')).toHaveLength(8);
+    expect(grid.querySelectorAll('[role="gridcell"]')).toHaveLength(64);
+
+    // Roving tabIndex: exactly one button is tabbable (d1 by default).
+    const buttons = Array.from(grid.querySelectorAll('button[data-square]'));
+    expect(buttons.filter((b) => b.getAttribute('tabindex') === '0')).toHaveLength(1);
+    expect(buttons.filter((b) => b.getAttribute('tabindex') === '-1')).toHaveLength(63);
+
+    const d1 = container.querySelector('[data-square="d1"]') as HTMLButtonElement;
+    d1.focus();
+    fireEvent.keyDown(d1, { key: 'ArrowUp' });
+
+    const d2 = container.querySelector('[data-square="d2"]') as HTMLButtonElement;
+    expect(document.activeElement).toBe(d2);
+    expect(d2.getAttribute('tabindex')).toBe('0');
+
+    // Enter selects d2 pawn and shows d3 dot; Escape deselects.
+    fireEvent.keyDown(d2, { key: 'Enter' });
+    expect(container.querySelector('[data-legal-dot="d3"]')).toBeInTheDocument();
+    fireEvent.keyDown(d2, { key: 'Escape' });
+    expect(container.querySelectorAll('[data-legal-dot]')).toHaveLength(0);
+
+    // Space selects d2, ArrowUp moves focus to d3, Enter commits d2d3.
+    fireEvent.keyDown(d2, { key: ' ' });
+    fireEvent.keyDown(d2, { key: 'ArrowUp' });
+    const d3 = container.querySelector('[data-square="d3"]') as HTMLButtonElement;
+    expect(document.activeElement).toBe(d3);
+    fireEvent.keyDown(d3, { key: 'Enter' });
+    expect(onMove).toHaveBeenCalledWith('d2d3');
+  });
+
+  it('supports click-to-deselect, ignores secondary touch pointers, and skips slide on backward step', () => {
+    const { container, rerender } = render(
+      <Board
+        snapshot={makeStartposSnapshot()}
+        flipped={false}
+        themeId="slate"
+        lastMove={null}
+        onMove={vi.fn()}
+      />,
+    );
+
+    const d2 = container.querySelector('[data-square="d2"]')!;
+    const grid = screen.getByRole('grid', { name: 'Vanguard chessboard' });
+
+    // Secondary touch pointer must be ignored (define isPrimary explicitly since jsdom lacks PointerEvent).
+    const secondaryEvent = new MouseEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+    });
+    Object.defineProperty(secondaryEvent, 'pointerId', { value: 9 });
+    Object.defineProperty(secondaryEvent, 'isPrimary', { value: false });
+    fireEvent(d2, secondaryEvent);
+    expect(container.querySelectorAll('[data-legal-dot]')).toHaveLength(0);
+
+    // First click selects d2.
+    fireEvent.pointerDown(d2, { button: 0, pointerId: 1, isPrimary: true });
+    fireEvent.pointerUp(grid, { pointerId: 1 });
+    expect(container.querySelector('[data-legal-dot="d3"]')).toBeInTheDocument();
+
+    // Second click on d2 deselects it.
+    fireEvent.pointerDown(d2, { button: 0, pointerId: 2, isPrimary: true });
+    fireEvent.pointerUp(grid, { pointerId: 2 });
+    expect(container.querySelectorAll('[data-legal-dot]')).toHaveLength(0);
+
+    // Advance 1 ply (0 -> 1) => piece-slide applied on destination square.
+    const ply1 = makeStartposSnapshot();
+    ply1.historyUci = ['d2d3'];
+    ply1.board[11] = null;
+    ply1.board[19] = { color: 'w', piece: 'p' };
+    rerender(
+      <Board
+        snapshot={ply1}
+        flipped={false}
+        themeId="slate"
+        lastMove={{ from: 11, to: 19 }}
+        onMove={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-square="d3"] .piece-slide')).toBeInTheDocument();
+
+    // Step backward (2 -> 1) => must NOT apply piece-slide.
+    const ply2 = makeStartposSnapshot();
+    ply2.historyUci = ['d2d3', 'd7d6'];
+    rerender(
+      <Board
+        snapshot={ply2}
+        flipped={false}
+        themeId="slate"
+        lastMove={{ from: 51, to: 43 }}
+        onMove={vi.fn()}
+      />,
+    );
+    rerender(
+      <Board
+        snapshot={ply1}
+        flipped={false}
+        themeId="slate"
+        lastMove={{ from: 11, to: 19 }}
+        onMove={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-square="d3"] .piece-slide')).not.toBeInTheDocument();
+  });
 });

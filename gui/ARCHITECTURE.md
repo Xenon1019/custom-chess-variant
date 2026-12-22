@@ -9,5 +9,5 @@ GUI-specific architecture notes. Canonical variant rules live in [../AGENTS.md](
 - **Dual-Path Worker & Cancellation (No COOP/COEP)**:
   - Fast rule/legality queries run synchronously via a lightweight non-searching rules WASM instance so pointer/drag UX has zero search-blocking latency.
   - Engine search runs in a dedicated Web Worker, streaming `SearchInfo` per depth via `postMessage` tagged with a monotonic `requestId` to drop stale replies.
-  - Mid-search abort terminates and respawns the Worker (~98 KB embedded NNUE reloads in milliseconds), avoiding `SharedArrayBuffer` / COOP-COEP headers.
+  - Mid-search abort terminates and respawns the Worker (~201 KB embedded NNUE reloads in milliseconds), avoiding `SharedArrayBuffer` / COOP-COEP headers.
 - **State, Persistence & PWA (`gui/web/`)**: Pure `gameReducer` timeline + `useChessClock` (`performance.now()`), versioned `localStorage` persistence validated through `vanguard-wasm` on boot, inline SVGs + synthesized Web Audio SFX (zero external CDNs), and `vite-plugin-pwa` precaching with env-configurable `VITE_BASE` (default `./`).

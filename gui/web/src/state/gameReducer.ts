@@ -17,6 +17,7 @@ import type { PersistedSettingsV1 } from './persistence';
 export type GameAction =
   | { type: 'INIT_STARTPOS'; startFen: string }
   | { type: 'PLAY_MOVE'; uci: string }
+  | { type: 'APPEND_ENGINE_MOVE'; uci: string }
   | { type: 'JUMP_TO_PLY'; ply: number }
   | { type: 'STEP_PLY'; delta: -1 | 1 }
   | { type: 'JUMP_START' }
@@ -116,6 +117,27 @@ function sideToMoveAtPly(startFen: string, ply: number): ColorCode {
   return startSide === 'w' ? 'b' : 'w';
 }
 
+/** Compute the target ply for an Undo action (double-ply when it is the human's turn in play_ai). */
+export function computeUndoTargetPly(
+  state: Pick<GameState, 'mode' | 'startFen' | 'moves' | 'viewPly' | 'humanColor'>,
+): number {
+  if (state.viewPly === 0 || state.moves.length === 0) {
+    return 0;
+  }
+
+  let targetPly = state.viewPly - 1;
+  if (state.mode === 'play_ai' && state.viewPly === state.moves.length) {
+    const currentSide = sideToMoveAtPly(state.startFen, state.moves.length);
+    if (currentSide === state.humanColor && state.moves.length >= 2) {
+      targetPly = state.moves.length - 2;
+    } else {
+      targetPly = state.moves.length - 1;
+    }
+  }
+
+  return Math.max(0, targetPly);
+}
+
 export function gameReducer(state: GameState, action: GameAction): GameState {
   switch (action.type) {
     case 'INIT_STARTPOS':
@@ -134,6 +156,17 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         ...state,
         moves: nextMoves,
         viewPly: nextMoves.length,
+        terminationOverride: null,
+      };
+    }
+
+    case 'APPEND_ENGINE_MOVE': {
+      const nextMoves = [...state.moves, action.uci];
+      const atTail = state.viewPly === state.moves.length;
+      return {
+        ...state,
+        moves: nextMoves,
+        viewPly: atTail ? nextMoves.length : state.viewPly,
         terminationOverride: null,
       };
     }
@@ -161,17 +194,8 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         return state;
       }
 
-      let targetPly = state.viewPly - 1;
-      if (state.mode === 'play_ai' && state.viewPly === state.moves.length) {
-        const currentSide = sideToMoveAtPly(state.startFen, state.moves.length);
-        if (currentSide === state.humanColor && state.moves.length >= 2) {
-          targetPly = state.moves.length - 2;
-        } else {
-          targetPly = state.moves.length - 1;
-        }
-      }
-
-      const nextMoves = state.moves.slice(0, Math.max(0, targetPly));
+      const targetPly = computeUndoTargetPly(state);
+      const nextMoves = state.moves.slice(0, targetPly);
       return {
         ...state,
         moves: nextMoves,

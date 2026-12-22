@@ -319,7 +319,7 @@ describe('App (Phase G3)', () => {
     });
   });
 
-  it('ignores stale in-flight engine reply after scrubbing away from the live ply', async () => {
+  it('keeps play_ai search alive while browsing history and appends engine move without jumping viewPly', async () => {
     let resolveSearch: ((res: SearchResult | null) => void) | null = null;
     const startSearch = vi.fn(
       () =>
@@ -343,12 +343,12 @@ describe('App (Phase G3)', () => {
       expect(resolveSearch).not.toBeNull();
     });
 
-    // Scrub back to ply 0 -> cancels search synchronously.
+    // Scrub back to ply 0 -> must NOT cancel live play_ai search.
     const cancelCallsBefore = cancelSearch.mock.calls.length;
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    expect(cancelSearch.mock.calls.length).toBeGreaterThan(cancelCallsBefore);
+    expect(cancelSearch.mock.calls.length).toBe(cancelCallsBefore);
 
-    // Late resolution of the stale search must not append d6 or truncate d3.
+    // Engine move resolves -> appended cleanly while viewPly remains at ply 0.
     await act(async () => {
       resolveSearch!({
         bestMoveUci: 'd7d6',
@@ -367,7 +367,138 @@ describe('App (Phase G3)', () => {
 
     const moveHistory = screen.getByLabelText('Move history');
     expect(within(moveHistory).getByRole('button', { name: 'd3' })).toBeInTheDocument();
+    expect(within(moveHistory).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+    expect(within(moveHistory).getByRole('button', { name: 'd3' })).not.toHaveAttribute('aria-current');
+    expect(within(moveHistory).getByRole('button', { name: 'd6' })).not.toHaveAttribute('aria-current');
+  });
+
+  it('ignores stale in-flight engine reply after undoing in play_ai', async () => {
+    let resolveSearch: ((res: SearchResult | null) => void) | null = null;
+    const startSearch = vi.fn(
+      () =>
+        new Promise<SearchResult | null>((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+    const { adapter, cancelSearch } = createMockAdapter({ startSearch });
+    const { container } = render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    fireEvent.pointerDown(container.querySelector('[data-square="d2"]')!, { button: 0, pointerId: 1 });
+    fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, { button: 0, pointerId: 2 });
+
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalledTimes(1);
+      expect(resolveSearch).not.toBeNull();
+    });
+
+    // Undo cancels the active search.
+    const cancelCallsBefore = cancelSearch.mock.calls.length;
+    fireEvent.click(screen.getAllByRole('button', { name: 'Undo' })[0]);
+    expect(cancelSearch.mock.calls.length).toBeGreaterThan(cancelCallsBefore);
+
+    await act(async () => {
+      resolveSearch!({
+        bestMoveUci: 'd7d6',
+        bestMoveSan: 'd6',
+        scoreCp: 10,
+        mateMoves: null,
+        depth: 4,
+        seldepth: 6,
+        nodes: 500,
+        timeMs: 20,
+        pvUci: ['d7d6'],
+        pvSan: ['d6'],
+      });
+      await Promise.resolve();
+    });
+
+    const moveHistory = screen.getByLabelText('Move history');
     expect(within(moveHistory).queryByRole('button', { name: 'd6' })).not.toBeInTheDocument();
+  });
+
+  it('skips staticEval and displays outcome on stalemate-loss in Analysis Mode', async () => {
+    const { adapter, staticEval } = createMockAdapter();
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Load FEN input')).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Play vs Vanguard/i }).parentElement!.querySelectorAll('button')[2],
+    );
+    await waitFor(() => {
+      expect(screen.getByLabelText('Engine analysis')).toBeInTheDocument();
+    });
+    staticEval.mockClear();
+
+    fireEvent.change(screen.getByLabelText('Load FEN input'), { target: { value: STALEMATE_FEN } });
+    fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveAttribute('data-banner-kind', 'stalemate_loss');
+    });
+    expect(staticEval).not.toHaveBeenCalled();
+    expect(within(screen.getByLabelText('Engine analysis')).getByText('1-0')).toBeInTheDocument();
+  });
+
+  it('does not re-register keydown listener on 100ms clock ticks and recovers non-zero time on Undo after timeout', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const addSpy = vi.spyOn(window, 'addEventListener');
+      const startSearch = vi.fn(() => new Promise<SearchResult | null>(() => {}));
+      const { adapter } = createMockAdapter({ startSearch });
+      const { container } = render(<App adapter={adapter} />);
+
+      await waitFor(() => {
+        expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+      });
+
+      // Start 1-minute Pass & Play game so human controls both clocks cleanly.
+      fireEvent.click(screen.getAllByRole('button', { name: 'New Game' })[0]);
+      const dialog = screen.getByRole('dialog');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Pass & Play' }));
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Custom' }));
+      const minInput = within(dialog).getAllByRole('spinbutton')[0];
+      fireEvent.change(minInput, { target: { value: '1' } });
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Start Game' }));
+
+      // White plays d2d3 -> Black's clock starts ticking.
+      fireEvent.pointerDown(container.querySelector('[data-square="d2"]')!, { button: 0, pointerId: 1 });
+      fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, { button: 0, pointerId: 2 });
+
+      const keydownAddsBefore = addSpy.mock.calls.filter(
+        (call) => (call[0] as string) === 'keydown',
+      ).length;
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+      });
+      const keydownAddsAfter = addSpy.mock.calls.filter(
+        (call) => (call[0] as string) === 'keydown',
+      ).length;
+      expect(keydownAddsAfter).toBe(keydownAddsBefore);
+
+      // Run Black's clock out to trigger timeout.
+      await act(async () => {
+        vi.advanceTimersByTime(60_500);
+      });
+      expect(screen.getByRole('status')).toHaveAttribute('data-banner-kind', 'timeout');
+
+      // Undo should restore non-zero time and NOT immediately re-flag on the next ticks.
+      fireEvent.click(screen.getAllByRole('button', { name: 'Undo' })[0]);
+      await act(async () => {
+        vi.advanceTimersByTime(500);
+      });
+      expect(screen.getByRole('status')).not.toHaveAttribute('data-banner-kind', 'timeout');
+      expect(screen.getByLabelText(/Black clock/i)).not.toHaveTextContent('0:00.0');
+      addSpy.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('falls back safely instead of producing NaN when NewGameModal custom clock inputs are cleared', async () => {

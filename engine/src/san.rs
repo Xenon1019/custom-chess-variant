@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fmt;
 
 use crate::board::Position;
-use crate::movegen;
+use crate::movegen::{self, MoveList};
 use crate::moves::Move;
 use crate::types::{Color, File, Piece, Rank, Square};
 use crate::variant;
@@ -52,6 +52,17 @@ impl Position {
 /// Disambiguation reflects actual Vanguard legal moves (blocked knights do not disambiguate).
 pub fn format_san(pos: &Position, mv: Move) -> Result<String, SanError> {
     let legal = pos.legal_moves();
+    format_san_with_legal(pos, mv, &legal)
+}
+
+/// Formats a legal move in SAN using a precomputed list of legal moves for `pos`.
+///
+/// Avoids regenerating legal moves when formatting multiple moves from the same position.
+pub fn format_san_with_legal(
+    pos: &Position,
+    mv: Move,
+    legal: &MoveList,
+) -> Result<String, SanError> {
     if !legal.contains(mv) {
         return Err(SanError::IllegalMove(mv.to_uci()));
     }
@@ -80,7 +91,7 @@ pub fn format_san(pos: &Position, mv: Move) -> Result<String, SanError> {
         let mut same_file = false;
         let mut same_rank = false;
 
-        for &other in &legal {
+        for &other in legal {
             if other.to() == mv.to()
                 && other.from() != mv.from()
                 && pos.piece_at(other.from()) == Some((us, piece))

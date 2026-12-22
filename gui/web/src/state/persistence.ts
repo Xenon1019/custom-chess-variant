@@ -1,16 +1,17 @@
 import type { ColorCode, EngineAdapter } from '../engine';
 import type { BoardThemeId } from '../theme/boardThemes';
 import { clampDepth, clampMovetimeMs } from './gameReducer';
-import type {
-  ClockTimes,
-  EngineConfig,
-  GameMode,
-  NotationMode,
-  SideChoice,
-  StrengthPreset,
-  TerminationOverride,
-  TimeControlConfig,
-  TimeControlPresetId,
+import {
+  TIME_CONTROL_PRESETS,
+  type ClockTimes,
+  type EngineConfig,
+  type GameMode,
+  type NotationMode,
+  type SideChoice,
+  type StrengthPreset,
+  type TerminationOverride,
+  type TimeControlConfig,
+  type TimeControlPresetId,
 } from './gameTypes';
 
 export const PERSISTENCE_VERSION = 1;
@@ -163,12 +164,19 @@ function sanitizeEngineConfig(raw: unknown): EngineConfig | undefined {
   };
 }
 
+const MAX_BASE_TIME_MS = 180 * 60_000;
+const MAX_INC_MS = 60_000;
+
 function sanitizeTimeControl(raw: unknown): TimeControlConfig | undefined {
   if (!isRecord(raw)) {
     return undefined;
   }
   if (typeof raw.preset !== 'string' || !VALID_TIME_PRESETS.has(raw.preset)) {
     return undefined;
+  }
+  const preset = raw.preset as TimeControlPresetId;
+  if (preset !== 'custom') {
+    return { ...TIME_CONTROL_PRESETS[preset] };
   }
   if (
     typeof raw.baseMs !== 'number' ||
@@ -184,11 +192,12 @@ function sanitizeTimeControl(raw: unknown): TimeControlConfig | undefined {
   ) {
     return undefined;
   }
-  return {
-    preset: raw.preset as TimeControlPresetId,
-    baseMs: Math.round(raw.baseMs),
-    incMs: Math.round(raw.incMs),
-  };
+  const baseMs = Math.min(MAX_BASE_TIME_MS, Math.round(raw.baseMs));
+  const incMs = Math.min(MAX_INC_MS, Math.round(raw.incMs));
+  if (baseMs === 0) {
+    return { ...TIME_CONTROL_PRESETS.unlimited };
+  }
+  return { preset: 'custom', baseMs, incMs };
 }
 
 function sanitizeTerminationOverride(

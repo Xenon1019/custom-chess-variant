@@ -26,6 +26,7 @@ export interface UseEngineControllerOptions {
   moves: string[];
   viewPly: number;
   snapshot: PositionSnapshot | null;
+  liveSnapshot: PositionSnapshot | null;
   humanColor: ColorCode;
   engineConfig: EngineConfig;
   timeControl: TimeControlConfig;
@@ -55,6 +56,7 @@ export function useEngineController({
   moves,
   viewPly,
   snapshot,
+  liveSnapshot,
   humanColor,
   engineConfig,
   timeControl,
@@ -85,6 +87,8 @@ export function useEngineController({
   const activeFen = snapshot?.fen ?? '';
   const sideToMove = snapshot?.sideToMove ?? 'w';
   const snapshotStatusKind = snapshot?.status.kind ?? 'ongoing';
+  const liveSideToMove = liveSnapshot?.sideToMove ?? 'w';
+  const liveStatusKind = liveSnapshot?.status.kind ?? 'ongoing';
 
   const cancelNow = useCallback(() => {
     searchGenRef.current += 1;
@@ -107,7 +111,7 @@ export function useEngineController({
     setAnalysisStats(null);
     setBestMoveArrow(null);
 
-    if (!ready || !adapter || !startFen || !activeFen) {
+    if (!ready || !adapter || !startFen || !activeFen || snapshotStatusKind !== 'ongoing') {
       setWhiteScoreCp(null);
       setWhiteMateMoves(null);
       return;
@@ -131,12 +135,13 @@ export function useEngineController({
     activeFen,
     visibleMovesKey,
     sideToMove,
+    snapshotStatusKind,
     engineConfig.evalMode,
   ]);
 
-  // Play vs Vanguard search orchestration.
+  // Play vs Vanguard search orchestration (always driven by liveSnapshot, independent of viewPly).
   useEffect(() => {
-    if (!ready || !adapter || !startFen || !snapshot) {
+    if (!ready || !adapter || !startFen || !liveSnapshot) {
       return;
     }
     if (mode !== 'play_ai') {
@@ -145,9 +150,8 @@ export function useEngineController({
 
     const shouldEngineMove =
       !isTerminal &&
-      viewPly === moves.length &&
-      snapshotStatusKind === 'ongoing' &&
-      sideToMove !== humanColor;
+      liveStatusKind === 'ongoing' &&
+      liveSideToMove !== humanColor;
 
     if (!shouldEngineMove) {
       searchGenRef.current += 1;
@@ -162,7 +166,7 @@ export function useEngineController({
       engineConfig,
       getClockTimesRef.current(),
       timeControl,
-      sideToMove,
+      liveSideToMove,
     );
 
     setEngineThinking(true);
@@ -207,11 +211,9 @@ export function useEngineController({
     mode,
     startFen,
     fullMovesKey,
-    viewPly,
-    moves.length,
     humanColor,
-    sideToMove,
-    snapshotStatusKind,
+    liveSideToMove,
+    liveStatusKind,
     isTerminal,
     engineConfig.strength,
     engineConfig.customLimitMode,

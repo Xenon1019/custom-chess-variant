@@ -22,7 +22,7 @@ export default defineConfig({
     ...(!isTest
       ? [
           VitePWA({
-            registerType: 'autoUpdate',
+            registerType: 'prompt',
             injectRegister: 'auto',
             includeAssets: [],
             includeManifestIcons: false,
@@ -67,8 +67,6 @@ export default defineConfig({
             workbox: {
               globPatterns: ['**/*.{js,css,html,wasm,svg,png}'],
               cleanupOutdatedCaches: true,
-              clientsClaim: true,
-              skipWaiting: true,
               maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
             },
           }),

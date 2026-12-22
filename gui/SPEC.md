@@ -19,7 +19,7 @@ Design specification for the cross-platform Vanguard GUI. Canonical variant rule
 
 - Search runs off the main thread in a dedicated Web Worker.
 - Live `on_info` updates (depth, score, nodes, NPS, PV) stream via standard `postMessage`.
-- Mid-search abort/cancel works on any static HTTPS host **without** `SharedArrayBuffer` or COOP/COEP headers via fast Worker termination/restart (`engine/assets/vanguard.nnue` is ~98 KB).
+- Mid-search abort/cancel works on any static HTTPS host **without** `SharedArrayBuffer` or COOP/COEP headers via fast Worker termination/restart (`engine/assets/vanguard.nnue` is ~201 KB).
 
 ## Repository Layout
 
