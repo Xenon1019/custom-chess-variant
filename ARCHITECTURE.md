@@ -2,7 +2,7 @@
 
 Design decisions only. Variant rules live in [AGENTS.md](AGENTS.md).
 
-- **Crate Layout**: Zero-dependency Rust `lib` (`src/lib.rs`) + thin UCI `bin` (`src/main.rs`). Keeps core engine embeddable by a future GUI crate.
+- **Crate Layout**: Zero-dependency Rust `lib` (`src/lib.rs`) + thin UCI `bin` (`src/main.rs`). The reserved `gui/` directory (`gui/wasm/` + `gui/web/`, specified in [gui/SPEC.md](gui/SPEC.md)) is excluded from the root Cargo workspace so core `vanguard` stays zero-dependency.
 - **Board Representation**: Hybrid **bitboards** (`pieces: [Bitboard; 6]`, `colors: [Bitboard; 2]`) + **64-square mailbox** (`[Option<(Color, Piece)>; 64]`). Bitboards make attack queries, knight path checks, and future eval fast; the mailbox gives O(1) piece lookup for captures and `make`/`unmake`.
 - **Variant Isolation**: `src/variant.rs` centralizes engine/variant metadata, `STARTPOS_FEN`, `KNIGHT_STEPS`, and destination-file promotion helpers.
 - **Asymmetric Knight Attack Tables**: Because knight moves are orthogonal 2-then-1, `origin -> target` and `target -> origin` check different intermediate squares. `src/attacks.rs` precomputes two separate `const` tables:

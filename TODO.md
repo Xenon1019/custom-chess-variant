@@ -24,4 +24,4 @@
 
 ### UCI & Tooling
 - `MultiPV` UCI option (`option name MultiPV type spin default 1 min 1 max 256`) emitting `info ... multipv <k> ...` across `UCI`/`SAN`/`Both` `MoveNotation` modes
-- Dedicated GUI crate consuming `vanguard` lib API
+- Web/PWA + WASM GUI in `gui/` (`gui/wasm/` + `gui/web/`; spec in [gui/SPEC.md](gui/SPEC.md))

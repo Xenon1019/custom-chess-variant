@@ -107,8 +107,9 @@ Benchmarking utilities live under `vanguard::bench::*` (kept off the crate root 
 | `src/variant.rs` | Isolated variant metadata, start FEN, knight steps, promotion & pawn rules |
 | `src/{types,moves,attacks,zobrist,board,fen}.rs` | Core board representation, asymmetric knight tables, hashing, FEN, make/unmake |
 | `src/{movegen,san,perft}.rs` | Legal move generation, `format_san`/`parse_san`, perft/divide |
-| `src/{eval,tt,time,search}.rs` | Tapered evaluation, transposition table, time manager, PVS + Q-search |
+| `src/{nnue,eval,tt,time,search}.rs`, `assets/vanguard.nnue` | Quantized incremental NNUE, tapered HCE, transposition table, time manager, PVS + Q-search |
 | `src/uci.rs`, `src/main.rs` | Async UCI protocol loop and thin binary entry point |
-| `src/bench.rs`, `examples/{bench,perft,selfplay}.rs` | Benchmarking, perft, and self-play CLIs |
-| `tests/*.rs` | Phase 1–5 integration tests and benchmark smoke tests |
+| `src/bench.rs`, `examples/{bench,perft,selfplay,train_nnue}.rs` | Benchmarking, perft, self-play, and NNUE training CLIs |
+| `tests/*.rs` | Phase 1–6 integration tests and benchmark smoke tests |
 | `tools/{perft_oracle,uci_test}.py` | Independent Python 3 stdlib perft oracle and UCI protocol verifier |
+| `gui/` (`SPEC.md`, `wasm/`, `web/`) | Reserved GUI area (Web/PWA + WASM wrapper; see `gui/SPEC.md`) |
