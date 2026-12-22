@@ -1,0 +1,52 @@
+use crate::types::{File, Piece};
+
+pub const ENGINE_NAME: &str = "Vanguard";
+pub const ENGINE_VERSION: &str = "0.1.0";
+pub const ENGINE_AUTHOR: &str = "Vanguard Authors";
+pub const VARIANT_NAME: &str = "custom-variant";
+
+/// Modified starting position: White King on d1, White Queen on e1; Black unchanged.
+pub const STARTPOS_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w - - 0 1";
+
+/// `(step1, step2, dest)` offsets for orthogonal 2-then-1 knight movement.
+pub type KnightStep = ((i8, i8), (i8, i8), (i8, i8));
+
+/// Orthogonal 2-then-1 knight step triples: `(step1, step2, dest)`.
+/// Both `origin + step1` and `origin + step2` must be empty for the move to be legal.
+pub const KNIGHT_STEPS: [KnightStep; 8] = [
+    ((1, 0), (2, 0), (2, 1)),
+    ((1, 0), (2, 0), (2, -1)),
+    ((-1, 0), (-2, 0), (-2, 1)),
+    ((-1, 0), (-2, 0), (-2, -1)),
+    ((0, 1), (0, 2), (1, 2)),
+    ((0, 1), (0, 2), (-1, 2)),
+    ((0, -1), (0, -2), (1, -2)),
+    ((0, -1), (0, -2), (-1, -2)),
+];
+
+/// Symmetric destination-file pawn promotion mapping for both colors.
+#[inline]
+pub const fn promotion_piece_for_file(file: File) -> Piece {
+    match file {
+        File::A | File::H => Piece::Rook,
+        File::B | File::G => Piece::Knight,
+        File::C | File::F => Piece::Bishop,
+        File::D | File::E => Piece::Queen,
+    }
+}
+
+/// Validates a UCI promotion request against the destination file rule.
+/// `None` (bare move) auto-infers the file's piece; mismatched or invalid pieces return `Err`.
+pub fn resolve_uci_promotion(
+    dest_file: File,
+    requested: Option<Piece>,
+) -> Result<Piece, &'static str> {
+    let expected = promotion_piece_for_file(dest_file);
+    match requested {
+        None => Ok(expected),
+        Some(p) if p == expected => Ok(expected),
+        Some(Piece::King) => Err("promotion to king is illegal"),
+        Some(Piece::Pawn) => Err("promotion to pawn is illegal"),
+        Some(_) => Err("promotion piece does not match destination file"),
+    }
+}
