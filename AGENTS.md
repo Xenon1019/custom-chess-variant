@@ -22,3 +22,9 @@ Single source of truth for variant rules and engineering invariants. Reference t
 - **Run benchmarks (`cargo run --manifest-path engine/Cargo.toml --release --example bench`) after every major performance-relevant change** (`attacks`, `board`, `movegen`, `eval`, `search`, `tt`); compare against [engine/BENCHMARKS.md](engine/BENCHMARKS.md) and update the baseline when kept.
 - **Minimize token usage**: keep docs, responses, and subagent context concise; avoid duplicating content across files.
 - **GUI rules**: Read [gui/AGENTS.md](gui/AGENTS.md) before editing `gui/wasm/` or `gui/web/`.
+
+## Read Budget & Token Discipline
+- **Search before reading**: Use `rg -n` / `grep` to locate exact symbols and line numbers first; read bounded `StartLine`/`EndLine` slices instead of full large files (`search.rs`, `App.tsx`, `App.test.tsx`).
+- **Strict read scope**: Only read the target file and direct callers/types required by the edit; skip unrelated modules, tests, and docs unless an error or dependency requires them.
+- **Batch & target verification**: Batch independent reads/edits in one turn; run targeted tests during iteration (e.g., `cargo test --test <suite>`, `vitest run <file>`) before running full verification suites on final changes.
+- **Subagent restraint**: Skip reviewer/audit subagents on small or single-file edits unless requested; use a read-only subagent for broad cross-file discovery so raw dumps stay out of the main thread.
