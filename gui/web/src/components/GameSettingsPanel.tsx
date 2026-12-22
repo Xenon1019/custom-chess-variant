@@ -1,15 +1,20 @@
 import { useEffect, useState } from 'react';
 import { clampDepth, clampMovetimeMs } from '../state/gameReducer';
 import { BOARD_THEME_LIST, type BoardThemeId } from '../theme/boardThemes';
+import { PIECE_SET_LIST, type PieceSetId } from '../theme/pieceSets';
 import type { EngineConfig, GameMode, StrengthPreset } from '../state/gameTypes';
 
 export interface GameSettingsPanelProps {
   mode: GameMode;
   themeId: BoardThemeId;
+  pieceSetId: PieceSetId;
+  pieceSetLoading?: boolean;
+  pieceSetError?: string | null;
   soundMuted: boolean;
   autoFlipPassAndPlay: boolean;
   engineConfig: EngineConfig;
   onChangeTheme: (themeId: BoardThemeId) => void;
+  onChangePieceSet: (pieceSetId: PieceSetId) => void;
   onToggleSound: () => void;
   onToggleAutoFlipPassAndPlay: () => void;
   onUpdateEngineConfig: (patch: Partial<EngineConfig>) => void;
@@ -25,10 +30,14 @@ const STRENGTH_OPTIONS: Array<{ id: StrengthPreset; label: string }> = [
 export function GameSettingsPanel({
   mode,
   themeId,
+  pieceSetId,
+  pieceSetLoading = false,
+  pieceSetError = null,
   soundMuted,
   autoFlipPassAndPlay,
   engineConfig,
   onChangeTheme,
+  onChangePieceSet,
   onToggleSound,
   onToggleAutoFlipPassAndPlay,
   onUpdateEngineConfig,
@@ -114,6 +123,56 @@ export function GameSettingsPanel({
             );
           })}
         </div>
+      </div>
+
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-2">
+          <label
+            htmlFor="settings-piece-set"
+            className="text-xs font-medium"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            Piece Set
+          </label>
+          <div className="flex items-center gap-2">
+            {pieceSetLoading && (
+              <span
+                className="text-[11px] font-medium"
+                style={{ color: 'var(--text-muted)' }}
+                aria-live="polite"
+              >
+                Loading...
+              </span>
+            )}
+            <select
+              id="settings-piece-set"
+              value={pieceSetId}
+              onChange={(e) => onChangePieceSet(e.target.value as PieceSetId)}
+              className="min-h-[44px] rounded border px-2 text-xs font-medium transition-colors hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {PIECE_SET_LIST.map((set) => (
+                <option key={set.id} value={set.id}>
+                  {set.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        {pieceSetError && (
+          <p
+            role="status"
+            aria-live="polite"
+            className="text-[11px] leading-snug"
+            style={{ color: 'var(--status-draw)' }}
+          >
+            {pieceSetError}
+          </p>
+        )}
       </div>
 
       <div className="flex items-center justify-between gap-2">

@@ -1,0 +1,42 @@
+[
+  {
+    "id": "chessnut",
+    "label": "Chessnut",
+    "lichessDir": "chessnut",
+    "author": "Alexis Luengas",
+    "license": "Apache-2.0",
+    "sourceUrl": "https://github.com/lichess-org/lila/tree/master/public/piece/chessnut"
+  },
+  {
+    "id": "spatial",
+    "label": "Spatial",
+    "lichessDir": "spatial",
+    "author": "Maurizio Monge",
+    "license": "MIT",
+    "sourceUrl": "https://github.com/lichess-org/lila/tree/master/public/piece/spatial"
+  },
+  {
+    "id": "fantasy",
+    "label": "Fantasy",
+    "lichessDir": "fantasy",
+    "author": "Maurizio Monge",
+    "license": "MIT",
+    "sourceUrl": "https://github.com/lichess-org/lila/tree/master/public/piece/fantasy"
+  },
+  {
+    "id": "celtic",
+    "label": "Celtic",
+    "lichessDir": "celtic",
+    "author": "Maurizio Monge",
+    "license": "MIT",
+    "sourceUrl": "https://github.com/lichess-org/lila/tree/master/public/piece/celtic"
+  },
+  {
+    "id": "kiwen-suwi",
+    "label": "Kiwen Suwi",
+    "lichessDir": "kiwen-suwi",
+    "author": "neverRare",
+    "license": "CC-BY-4.0",
+    "sourceUrl": "https://github.com/lichess-org/lila/tree/master/public/piece/kiwen-suwi"
+  }
+]

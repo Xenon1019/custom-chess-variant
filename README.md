@@ -167,6 +167,7 @@ quit
 - Deploy `gui/web/dist/` to any static HTTPS host (GitHub Pages, Cloudflare Pages, Netlify) — **no COOP/COEP headers required** (`SharedArrayBuffer` is not used).
 - Open over HTTPS (or `http://localhost` via `npm --prefix gui/web run preview`) and choose **Install Vanguard** (desktop Chrome/Edge) or **Add to Home screen / Install app** (Android Chrome).
 - Regenerate local icons/favicon (zero external deps): `python3 gui/scripts/generate-icons.py`.
+- Sync/optimize optional lazy-loaded Lichess piece sets (`gui/scripts/piece-sets.config.json`): `npm --prefix gui/web run pieces:sync`.
 
 ### Embedding `vanguard` in Another Rust Crate
 

@@ -999,4 +999,26 @@ describe('App (Phase G3)', () => {
     });
     expect(capturedOpts[capturedOpts.length - 1].multiPv).toBe(1);
   });
+
+  it('switches piece sets from GameSettingsPanel and persists pieceSetId', async () => {
+    const { adapter } = createMockAdapter();
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    const select = screen.getByLabelText('Piece Set') as HTMLSelectElement;
+    expect(select.value).toBe('classic');
+
+    fireEvent.change(select, { target: { value: 'chessnut' } });
+    expect(select.value).toBe('chessnut');
+
+    await waitFor(() => {
+      expect(document.querySelector('img[data-piece-set="chessnut"]')).toBeInTheDocument();
+    });
+    expect(JSON.parse(window.localStorage.getItem('vanguard.gui.settings.v1')!).pieceSetId).toBe(
+      'chessnut',
+    );
+  });
 });

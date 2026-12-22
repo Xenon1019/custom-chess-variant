@@ -33,6 +33,7 @@ npm --prefix gui/web run lint
 npm --prefix gui/web run test
 npm --prefix gui/web run build
 npm --prefix gui/web run verify:pwa # verify manifest, icons, SW precache, base, zero CDN/COOP-COEP
+npm --prefix gui/web run pieces:sync # fetch & SVGO-optimize piece sets from gui/scripts/piece-sets.config.json
 npm --prefix gui/web run preview
 
 # Subpath static HTTPS build (e.g. GitHub Pages project site)
@@ -44,7 +45,8 @@ node gui/scripts/verify-pwa-dist.mjs --base /chess-variant/
 
 - Regenerate app icons & favicon locally (zero external deps): `python3 gui/scripts/generate-icons.py`.
 - Deploy `gui/web/dist/` to any static HTTPS host (GitHub Pages, Cloudflare Pages, Netlify) — **no COOP/COEP headers required** (`SharedArrayBuffer` is not used).
-- `manifest.webmanifest`, Service Worker (`sw.js`), `vanguard_wasm_bg-*.wasm`, worker, JS/CSS, and icons are all precached for 100% offline use.
+- `manifest.webmanifest`, Service Worker (`sw.js`), `vanguard_wasm_bg-*.wasm`, worker, JS/CSS, default inline `classic` pieces, and icons are all precached for 100% offline use.
+- Optional Lichess piece sets (`assets/piece-set-*.js`, configured in `gui/scripts/piece-sets.config.json` and attributed in `gui/web/src/theme/pieceSets/LICENSES.md`) are excluded from initial precache, lazy-loaded on selection, and runtime-cached via Workbox `CacheFirst` (`vanguard-piece-sets-v1`) with `classic` fallback when offline.
 - **Install**: Open over HTTPS (or `http://localhost` via `npm --prefix gui/web run preview`) and choose **Install Vanguard** (Chrome/Edge desktop) or **Add to Home screen / Install app** (Android Chrome).
 
 ## Clean Uninstall (Workspace Tooling)

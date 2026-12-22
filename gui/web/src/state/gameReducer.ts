@@ -1,5 +1,6 @@
 import type { ColorCode, SearchLimits } from '../engine';
 import type { BoardThemeId } from '../theme/boardThemes';
+import type { PieceSetId } from '../theme/pieceSets';
 import {
   DEFAULT_ANALYSIS_MULTI_PV,
   DEFAULT_ENGINE_CONFIG,
@@ -41,6 +42,7 @@ export type GameAction =
   | { type: 'FLAG_TIMEOUT'; loser: ColorCode }
   | { type: 'FLIP_BOARD' }
   | { type: 'SET_THEME'; themeId: BoardThemeId }
+  | { type: 'SET_PIECE_SET'; pieceSetId: PieceSetId }
   | { type: 'SET_NOTATION'; notation: NotationMode }
   | { type: 'TOGGLE_SOUND' }
   | { type: 'SET_SOUND_MUTED'; muted: boolean }
@@ -111,6 +113,7 @@ export function createInitialGameState(
     notation: initialSettings?.notation ?? 'san',
     flipped: false,
     themeId: initialSettings?.themeId ?? 'slate',
+    pieceSetId: initialSettings?.pieceSetId ?? 'classic',
     soundMuted: initialSettings?.soundMuted ?? false,
     autoFlipPassAndPlay: initialSettings?.autoFlipPassAndPlay ?? false,
     analysisMultiPv: clampAnalysisMultiPv(
@@ -330,6 +333,11 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return state.themeId === action.themeId
         ? state
         : { ...state, themeId: action.themeId };
+
+    case 'SET_PIECE_SET':
+      return state.pieceSetId === action.pieceSetId
+        ? state
+        : { ...state, pieceSetId: action.pieceSetId };
 
     case 'SET_NOTATION':
       return state.notation === action.notation

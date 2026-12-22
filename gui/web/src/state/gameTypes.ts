@@ -1,5 +1,6 @@
 import type { ColorCode, EvalMode, GameStatusDto } from '../engine';
 import type { BoardThemeId } from '../theme/boardThemes';
+import type { PieceSetId } from '../theme/pieceSets';
 
 export type GameMode = 'play_ai' | 'pass_and_play' | 'analysis';
 export type SideChoice = 'w' | 'b' | 'random';
@@ -53,6 +54,7 @@ export interface GameState {
   notation: NotationMode;
   flipped: boolean;
   themeId: BoardThemeId;
+  pieceSetId: PieceSetId;
   soundMuted: boolean;
   autoFlipPassAndPlay: boolean;
   analysisMultiPv: number;

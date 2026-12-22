@@ -20,6 +20,7 @@ import { useChessClock } from './hooks/useChessClock';
 import { useEngineController } from './hooks/useEngineController';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePwaUpdate } from './hooks/usePwaUpdate';
+import { PieceSetContext, usePieceSetLoader } from './theme/pieceSets/PieceSetContext';
 import { computeMaterialDisplay } from './state/material';
 import {
   computeUndoTargetPly,
@@ -80,6 +81,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   const [state, dispatch] = useReducer(gameReducer, undefined, () =>
     createInitialGameState('', loadPersistedSettings()),
   );
+  const pieceSetState = usePieceSetLoader(state.pieceSetId);
 
   const soundMutedRef = useRef(state.soundMuted);
   soundMutedRef.current = state.soundMuted;
@@ -268,6 +270,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     }
     savePersistedSettings({
       themeId: state.themeId,
+      pieceSetId: state.pieceSetId,
       notation: state.notation,
       soundMuted: state.soundMuted,
       autoFlipPassAndPlay: state.autoFlipPassAndPlay,
@@ -279,6 +282,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   }, [
     adapterReady,
     state.themeId,
+    state.pieceSetId,
     state.notation,
     state.soundMuted,
     state.autoFlipPassAndPlay,
@@ -716,10 +720,11 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       : undefined;
 
   return (
-    <div
-      className="min-h-dvh w-full overflow-x-hidden"
-      style={{ backgroundColor: 'var(--bg-app)', color: 'var(--text-primary)' }}
-    >
+    <PieceSetContext.Provider value={pieceSetState}>
+      <div
+        className="min-h-dvh w-full overflow-x-hidden"
+        style={{ backgroundColor: 'var(--bg-app)', color: 'var(--text-primary)' }}
+      >
       <header
         className="border-b px-2 py-1.5 sm:px-4 sm:py-2"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
@@ -1266,10 +1271,14 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             <GameSettingsPanel
               mode={state.mode}
               themeId={state.themeId}
+              pieceSetId={state.pieceSetId}
+              pieceSetLoading={pieceSetState.loading}
+              pieceSetError={pieceSetState.error}
               soundMuted={state.soundMuted}
               autoFlipPassAndPlay={state.autoFlipPassAndPlay}
               engineConfig={state.engineConfig}
               onChangeTheme={(themeId) => dispatch({ type: 'SET_THEME', themeId })}
+              onChangePieceSet={(pieceSetId) => dispatch({ type: 'SET_PIECE_SET', pieceSetId })}
               onToggleSound={() => dispatch({ type: 'TOGGLE_SOUND' })}
               onToggleAutoFlipPassAndPlay={() =>
                 dispatch({ type: 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY' })
@@ -1325,6 +1334,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       />
 
       <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} />
-    </div>
+      </div>
+    </PieceSetContext.Provider>
   );
 }

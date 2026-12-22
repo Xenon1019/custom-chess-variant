@@ -1,5 +1,6 @@
 import type { ColorCode, EngineAdapter } from '../engine';
 import type { BoardThemeId } from '../theme/boardThemes';
+import { VALID_PIECE_SET_IDS, type PieceSetId } from '../theme/pieceSets';
 import { clampAnalysisMultiPv, clampDepth, clampMovetimeMs } from './gameReducer';
 import {
   TIME_CONTROL_PRESETS,
@@ -21,6 +22,7 @@ export const GAME_STORAGE_KEY = 'vanguard.gui.game.v1';
 export interface PersistedSettingsV1 {
   version: 1;
   themeId: BoardThemeId;
+  pieceSetId?: PieceSetId;
   notation: NotationMode;
   soundMuted: boolean;
   autoFlipPassAndPlay?: boolean;
@@ -263,6 +265,9 @@ export function loadPersistedSettings(
 
   if (typeof parsed.themeId === 'string' && VALID_THEME_IDS.has(parsed.themeId)) {
     out.themeId = parsed.themeId as BoardThemeId;
+  }
+  if (typeof parsed.pieceSetId === 'string' && VALID_PIECE_SET_IDS.has(parsed.pieceSetId)) {
+    out.pieceSetId = parsed.pieceSetId as PieceSetId;
   }
   if (typeof parsed.notation === 'string' && VALID_NOTATIONS.has(parsed.notation)) {
     out.notation = parsed.notation as NotationMode;

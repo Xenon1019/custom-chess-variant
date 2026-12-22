@@ -1,4 +1,6 @@
 import type { ColorCode, PieceType } from '../../engine';
+import { toPieceAssetKey } from '../../theme/pieceSets';
+import { usePieceSet } from '../../theme/pieceSets/PieceSetContext';
 
 interface PieceIconProps {
   color: ColorCode;
@@ -7,9 +9,27 @@ interface PieceIconProps {
 }
 
 /**
- * Crisp inline Staunton-style SVG chess pieces (zero external network assets).
+ * Chess piece renderer: inline Staunton SVGs for `classic` (zero network
+ * requests, instant first paint) and isolated `<img>` data URIs for lazy sets.
  */
 export function PieceIcon({ color, piece, className }: PieceIconProps) {
+  const { activeId, assets } = usePieceSet();
+
+  if (assets && activeId !== 'classic') {
+    const key = toPieceAssetKey(color, piece);
+    return (
+      <img
+        src={assets[key]}
+        alt=""
+        aria-hidden="true"
+        draggable={false}
+        decoding="sync"
+        data-piece-set={activeId}
+        className={className}
+      />
+    );
+  }
+
   const isWhite = color === 'w';
   const fill = isWhite ? '#f8f6f2' : '#1b1a18';
   const stroke = isWhite ? '#201e1b' : '#e6e2da';
@@ -19,6 +39,7 @@ export function PieceIcon({ color, piece, className }: PieceIconProps) {
     <svg
       viewBox="0 0 45 45"
       className={className}
+      data-piece-set="classic"
       aria-hidden="true"
     >
       {piece === 'p' && (

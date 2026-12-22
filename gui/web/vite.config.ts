@@ -66,13 +66,39 @@ export default defineConfig({
             },
             workbox: {
               globPatterns: ['**/*.{js,css,html,wasm,svg,png}'],
+              globIgnores: ['**/node_modules/**/*', 'sw.js', 'workbox-*.js', '**/piece-set-*.js'],
               cleanupOutdatedCaches: true,
               maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+              runtimeCaching: [
+                {
+                  urlPattern: /\/assets\/piece-set-[^/]+\.js$/,
+                  handler: 'CacheFirst',
+                  options: {
+                    cacheName: 'vanguard-piece-sets-v1',
+                    cacheableResponse: { statuses: [0, 200] },
+                    expiration: { maxEntries: 64 },
+                  },
+                },
+              ],
             },
           }),
         ]
       : []),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          const match = normalized.match(/\/src\/theme\/pieceSets\/sets\/([a-z0-9-]+)\.ts$/);
+          if (match) {
+            return `piece-set-${match[1]}`;
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   worker: {
     format: 'es',
   },

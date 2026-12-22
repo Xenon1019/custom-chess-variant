@@ -183,11 +183,15 @@ function main() {
   const workerAssets = allFiles.filter((f) => /engine\.worker-.*\.js$/.test(f));
   const appJsAssets = allFiles.filter((f) => /assets\/index-.*\.js$/.test(f));
   const appCssAssets = allFiles.filter((f) => /assets\/index-.*\.css$/.test(f));
+  const pieceSetAssets = allFiles.filter((f) => /^assets\/piece-set-.*\.js$/.test(f));
 
   if (wasmAssets.length === 0) fail('Missing hashed vanguard_wasm_bg-*.wasm in dist/');
   if (workerAssets.length === 0) fail('Missing hashed engine.worker-*.js in dist/');
   if (appJsAssets.length === 0) fail('Missing hashed assets/index-*.js in dist/');
   if (appCssAssets.length === 0) fail('Missing hashed assets/index-*.css in dist/');
+  if (pieceSetAssets.length < 5) {
+    fail(`Expected at least 5 lazy assets/piece-set-*.js chunks in dist/, found ${pieceSetAssets.length}`);
+  }
 
   // Parse precacheAndRoute([...]) URL entries and reject duplicates.
   const precacheMatch = swText.match(/precacheAndRoute\(\[([\s\S]*?)\]/);
@@ -228,6 +232,24 @@ function main() {
     }
   }
 
+  // Ensure optional lazy piece sets are NOT precached or eagerly preloaded, and SW files are not self-precached.
+  for (const asset of pieceSetAssets) {
+    if (seenUrls.has(asset)) {
+      fail(`Lazy piece set '${asset}' must not be in dist/sw.js precache manifest`);
+    }
+    if (indexText.includes(asset)) {
+      fail(`Lazy piece set '${asset}' must not be referenced/preloaded in dist/index.html`);
+    }
+  }
+  for (const url of seenUrls) {
+    if (url === 'sw.js' || /^workbox-.*\.js$/.test(url)) {
+      fail(`Service worker file '${url}' must not be in dist/sw.js precache manifest`);
+    }
+  }
+  if (!swText.includes('vanguard-piece-sets-v1')) {
+    fail("dist/sw.js missing runtimeCaching cacheName 'vanguard-piece-sets-v1'");
+  }
+
   // 3. Scan dist/ text assets for external URLs & COOP/COEP or SharedArrayBuffer references.
   const urlRe = /https?:\/\/[^\s"'<>()`]+/g;
   const protoRelRe = /(?:src|href|url)\s*[:=]\s*["']?\/\//i;
@@ -258,7 +280,7 @@ function main() {
   }
 
   console.log(
-    `[verify-pwa] OK (base='${expectedBase}', icons=${iconFiles.length}, precached=${seenUrls.size}, duplicates=0, wasm=${wasmAssets[0]}, worker=${workerAssets[0]}, externalUrls=0, coopCoep=0)`,
+    `[verify-pwa] OK (base='${expectedBase}', icons=${iconFiles.length}, precached=${seenUrls.size}, pieceSets=${pieceSetAssets.length}, duplicates=0, wasm=${wasmAssets[0]}, worker=${workerAssets[0]}, externalUrls=0, coopCoep=0)`,
   );
 }
 

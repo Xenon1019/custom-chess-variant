@@ -76,6 +76,7 @@ describe('persistence', () => {
     savePersistedSettings(
       {
         themeId: 'walnut',
+        pieceSetId: 'chessnut',
         notation: 'uci',
         soundMuted: true,
         autoFlipPassAndPlay: true,
@@ -97,6 +98,7 @@ describe('persistence', () => {
     expect(loaded).toMatchObject({
       version: 1,
       themeId: 'walnut',
+      pieceSetId: 'chessnut',
       notation: 'uci',
       soundMuted: true,
       autoFlipPassAndPlay: true,
@@ -317,5 +319,15 @@ describe('persistence', () => {
       }),
     );
     expect(loadPersistedSettings(storage)?.analysisMultiPv).toBe(1);
+
+    // Unknown pieceSetId is ignored gracefully; missing stays backwards-compatible.
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        pieceSetId: 'nonexistent-set',
+      }),
+    );
+    expect(loadPersistedSettings(storage)?.pieceSetId).toBeUndefined();
   });
 });
