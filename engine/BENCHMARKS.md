@@ -2,7 +2,7 @@
 
 Single source of truth for performance baselines.
 
-> **Required**: Always run `cargo run --release --example bench` after every major performance-relevant change (`attacks`, `board`, `movegen`, `eval`, `nnue`, `search`, `tt`). Compare nodes, NPS, and eval throughput against the latest baseline below, and update this file whenever a change lands.
+> **Required**: Always run `cargo run --manifest-path engine/Cargo.toml --release --example bench` (or `cargo run --release --example bench` from `engine/`) after every major performance-relevant change (`attacks`, `board`, `movegen`, `eval`, `nnue`, `search`, `tt`). Compare nodes, NPS, and eval throughput against the latest baseline below, and update this file whenever a change lands.
 
 ## Baseline History
 
@@ -15,6 +15,8 @@ Single source of truth for performance baselines.
 > Note: NNUE eval throughput above is measured *from scratch* (`Accumulator::refresh`); during search it runs incrementally on `acc_stack`, boosting search NPS by **+22.9%** over HCE + Adv Search.
 
 ## Usage
+
+Run from `engine/` (or pass `--manifest-path engine/Cargo.toml` from repo root):
 
 ```bash
 cargo run --release --example bench

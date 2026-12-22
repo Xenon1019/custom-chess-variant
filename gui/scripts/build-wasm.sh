@@ -22,8 +22,8 @@ cd "$REPO_ROOT"
 
 if [[ "$MODE" == "check" ]]; then
     echo "Checking core vanguard library for wasm32-unknown-unknown..."
-    cargo check --lib --target wasm32-unknown-unknown
-    cargo clippy --lib --target wasm32-unknown-unknown -- -D warnings
+    cargo check --manifest-path "$REPO_ROOT/engine/Cargo.toml" --lib --target wasm32-unknown-unknown
+    cargo clippy --manifest-path "$REPO_ROOT/engine/Cargo.toml" --lib --target wasm32-unknown-unknown -- -D warnings
     exit 0
 fi
 

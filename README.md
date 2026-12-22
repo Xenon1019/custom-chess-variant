@@ -1,8 +1,8 @@
 # Vanguard
 
-Zero-dependency Rust chess-variant engine and embeddable library for **`custom-variant`**.
+Zero-dependency Rust chess-variant engine (`engine/`) and offline-capable Web/PWA + WASM GUI (`gui/`) for **`custom-variant`**.
 
-See [AGENTS.md](AGENTS.md) for canonical variant rules and engineering invariants, [ARCHITECTURE.md](ARCHITECTURE.md) for design notes, and [BENCHMARKS.md](BENCHMARKS.md) for performance baselines.
+See [AGENTS.md](AGENTS.md) for canonical variant rules and engineering invariants, [engine/ARCHITECTURE.md](engine/ARCHITECTURE.md) and [gui/ARCHITECTURE.md](gui/ARCHITECTURE.md) for architecture notes, and [engine/BENCHMARKS.md](engine/BENCHMARKS.md) for performance baselines.
 
 ## Variant Highlights
 
@@ -12,37 +12,135 @@ See [AGENTS.md](AGENTS.md) for canonical variant rules and engineering invariant
 - Per-pawn mandatory diagonal captures triggered **pseudo-legally**.
 - Stalemate loses (tracked distinctly from checkmate); mate/stalemate on move 50 overrides the draw.
 
-## Quick Start
+## Project Layout
+
+| Path | Purpose |
+|---|---|
+| `engine/` | Zero-dependency Rust crate (`vanguard`): library, UCI binary, NNUE weights (`assets/vanguard.nnue`), examples, tests, Python verification tools (`tools/`), and engine docs (`ARCHITECTURE.md`, `BENCHMARKS.md`, `TODO.md`) |
+| `gui/` | Cross-platform Web/PWA GUI: Rust WASM bridge (`gui/wasm/`), React + Vite + Tailwind PWA (`gui/web/`), build/verification scripts (`gui/scripts/`), and GUI docs (`SPEC.md`, `UI_DESIGN.md`, `ARCHITECTURE.md`, `TODO.md`, `README.md`) |
+| `AGENTS.md` | Canonical variant rules and repository engineering invariants |
+| `HANDOFF.md` | Current project status and module index |
+
+---
+
+## Prerequisites & Installation
+
+### 1. Core Engine Prerequisites
+- **Rust toolchain** (`rustup` + `cargo`, stable)
+- **Python 3** (standard library only — used by `engine/tools/perft_oracle.py` and `engine/tools/uci_test.py`)
+
+No external Rust crates or setup steps are required to build or test `engine/`.
+
+### 2. GUI Prerequisites (WASM + Web/PWA)
+- **Node.js** (v20+ / v22 recommended) and `npm`
+
+Install the `wasm32-unknown-unknown` Rust target (in `~/.rustup`), workspace-local `wasm-bindgen-cli` (into `gui/.tools/linux/bin/`), and frontend npm packages (cached inside `gui/.tools/npm-cache/`):
 
 ```bash
-# Build optimized UCI binary
-cargo build --release
+# Install wasm32 target and workspace-local wasm-bindgen-cli
+./gui/scripts/setup-tools.sh
 
-# Run UCI engine
-./target/release/vanguard
-
-# Run tests (debug & release) and strict lints
-cargo test
-cargo test --release
-cargo clippy --all-targets -- -D warnings
-
-# Run perft / divide CLI and compare against the independent Python oracle
-cargo run --release --example perft -- --depth 5 --divide
-python3 tools/perft_oracle.py --depth 5 --divide
-
-# Verify UCI protocol compliance & stdout hygiene
-python3 tools/uci_test.py --bin target/release/vanguard
-
-# Run self-play sanity games
-cargo run --release --example selfplay -- --games 4 --depth 4 --diverse
-
-# Run performance benchmarks (required after major perf-relevant changes)
-cargo run --release --example bench
+# Install frontend dependencies (run inside gui/web so .npmrc resolves local cache)
+cd gui/web && npm install && cd ../..
 ```
 
-## UCI Protocol & Options
+To cleanly uninstall workspace-local GUI tooling:
+
+```bash
+rm -rf gui/.tools gui/web/node_modules
+# Optional: rustup target remove wasm32-unknown-unknown
+```
+
+---
+
+## Building
+
+### Engine (Native UCI Binary)
+
+```bash
+cargo build --manifest-path engine/Cargo.toml --release
+# Output: engine/target/release/vanguard
+```
+
+*(You can also `cd engine` and run plain `cargo ...` commands directly.)*
+
+### GUI (WASM Bridge + Web/PWA)
+
+```bash
+# 1. Build vanguard-wasm and emit bindings to gui/web/src/wasm-pkg/
+./gui/scripts/build-wasm.sh            # release WASM build (use --dev for debug, --check for core wasm32 check)
+
+# 2. Run local dev server (accessible from WSL & Windows localhost)
+npm --prefix gui/web run dev
+
+# 3. Build production offline PWA bundle into gui/web/dist/
+npm --prefix gui/web run build
+npm --prefix gui/web run preview       # preview production PWA locally
+
+# Optional: build for a subpath static HTTPS host (e.g. GitHub Pages project site)
+VITE_BASE=/chess-variant/ npm --prefix gui/web run build
+```
+
+---
+
+## Testing & Verification
+
+### Engine Tests, Lints & Protocol Checks
+
+```bash
+# Unit & integration tests (debug & release) and strict clippy lints
+cargo test --manifest-path engine/Cargo.toml
+cargo test --manifest-path engine/Cargo.toml --release
+cargo clippy --manifest-path engine/Cargo.toml --all-targets -- -D warnings
+
+# Perft / divide cross-check against independent Python oracle
+cargo run --manifest-path engine/Cargo.toml --release --example perft -- --depth 5 --divide
+python3 engine/tools/perft_oracle.py --depth 5 --divide
+
+# End-to-end UCI protocol compliance & stdout hygiene
+cargo build --manifest-path engine/Cargo.toml --release
+python3 engine/tools/uci_test.py --bin engine/target/release/vanguard
+
+# Self-play sanity games
+cargo run --manifest-path engine/Cargo.toml --release --example selfplay -- --games 4 --depth 4 --diverse
+
+# Performance benchmark suite (run after major perf-relevant engine changes)
+cargo run --manifest-path engine/Cargo.toml --release --example bench
+```
+
+### WASM & Web GUI Tests
+
+```bash
+# Core wasm32 compatibility & WASM wrapper lints/tests
+./gui/scripts/build-wasm.sh --check
+./gui/scripts/build-wasm.sh
+cargo clippy --manifest-path gui/wasm/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path gui/wasm/Cargo.toml
+node gui/scripts/test-wasm-node.mjs
+
+# Frontend typecheck, lint, unit tests, production build & offline PWA audit
+npm --prefix gui/web run typecheck
+npm --prefix gui/web run lint
+npm --prefix gui/web run test
+npm --prefix gui/web run build
+npm --prefix gui/web run verify:pwa
+
+# Subpath PWA verification (matches GitHub Pages workflow)
+VITE_BASE=/chess-variant/ npm --prefix gui/web run build
+node gui/scripts/verify-pwa-dist.mjs --base /chess-variant/
+```
+
+---
+
+## Running & Integration
+
+### UCI Engine CLI
 
 Vanguard reserves `stdout` strictly for UCI output and writes all diagnostics to `stderr`.
+
+```bash
+./engine/target/release/vanguard
+```
 
 - **Commands**: `uci`, `isready`, `ucinewgame`, `setoption`, `position startpos|fen ... moves ...`, `go` (`depth`, `nodes`, `movetime`, `wtime`, `btime`, `winc`, `binc`, `movestogo`, `infinite`), `stop`, `quit`.
 - **Options**:
@@ -60,18 +158,15 @@ go depth 5
 quit
 ```
 
-## GUI Integration Guide
+### Offline Web/PWA Deployment
 
-### Connecting a UCI GUI
+- Deploy `gui/web/dist/` to any static HTTPS host (GitHub Pages, Cloudflare Pages, Netlify) — **no COOP/COEP headers required** (`SharedArrayBuffer` is not used).
+- Open over HTTPS (or `http://localhost` via `npm --prefix gui/web run preview`) and choose **Install Vanguard** (desktop Chrome/Edge) or **Add to Home screen / Install app** (Android Chrome).
+- Regenerate local icons/favicon (zero external deps): `python3 gui/scripts/generate-icons.py`.
 
-1. Point the GUI to `target/release/vanguard` (or `vanguard.exe` on Windows).
-2. Keep `MoveNotation` set to `UCI` for maximum compatibility (`SAN` and `Both` are intended for human/debug inspection; stalemate emits no suffix in SAN).
-3. Use `UCI_Variant=custom-variant` and the start FEN from [AGENTS.md](AGENTS.md).
-4. Note: standard chess GUIs do not natively validate Vanguard's orthogonal 2-then-1 blocked knight jumps or pseudo-legal mandatory pawn captures.
+### Embedding `vanguard` in Another Rust Crate
 
-### Embedding `vanguard` in a Rust GUI Crate
-
-Add `vanguard` as a path dependency and drive the board, SAN, and async search APIs directly:
+Add `vanguard` as a path dependency (`vanguard = { path = "../engine" }`):
 
 ```rust
 use std::sync::atomic::AtomicBool;
@@ -99,17 +194,3 @@ let _best = result.best_move;
 ```
 
 Benchmarking utilities live under `vanguard::bench::*` (kept off the crate root so the GUI-facing API stays minimal).
-
-## Project Layout
-
-| Path | Purpose |
-|---|---|
-| `src/variant.rs` | Isolated variant metadata, start FEN, knight steps, promotion & pawn rules |
-| `src/{types,moves,attacks,zobrist,board,fen}.rs` | Core board representation, asymmetric knight tables, hashing, FEN, make/unmake |
-| `src/{movegen,san,perft}.rs` | Legal move generation, `format_san`/`parse_san`, perft/divide |
-| `src/{nnue,eval,tt,time,search}.rs`, `assets/vanguard.nnue` | Quantized incremental NNUE, tapered HCE, transposition table, time manager, PVS + Q-search |
-| `src/uci.rs`, `src/main.rs` | Async UCI protocol loop and thin binary entry point |
-| `src/bench.rs`, `examples/{bench,perft,selfplay,train_nnue}.rs` | Benchmarking, perft, self-play, and NNUE training CLIs |
-| `tests/*.rs` | Phase 1–6 integration tests and benchmark smoke tests |
-| `tools/{perft_oracle,uci_test}.py` | Independent Python 3 stdlib perft oracle and UCI protocol verifier |
-| `gui/` (`SPEC.md`, `wasm/`, `web/`) | Reserved GUI area (Web/PWA + WASM wrapper; see `gui/SPEC.md`) |

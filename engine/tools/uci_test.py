@@ -2,6 +2,7 @@
 """End-to-end UCI protocol verification for Vanguard (stdlib only)."""
 
 import argparse
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -71,8 +72,9 @@ class UciClient:
 
 
 def main():
+    default_bin = str(Path(__file__).resolve().parent.parent / "target" / "release" / "vanguard")
     parser = argparse.ArgumentParser(description="Test Vanguard UCI protocol")
-    parser.add_argument("--bin", default="target/release/vanguard", help="Engine binary path")
+    parser.add_argument("--bin", default=default_bin, help="Engine binary path")
     args = parser.parse_args()
 
     client = UciClient(args.bin)

@@ -1,6 +1,6 @@
 ---
 name: perft-oracle-builder
-description: Builds the independent Python perft/divide oracle (tools/perft_oracle.py) purely from AGENTS.md without reading Rust movegen code.
+description: Builds the independent Python perft/divide oracle (engine/tools/perft_oracle.py) purely from AGENTS.md without reading Rust movegen code.
 mainAgent: true
 subagent: true
 model: inherit
@@ -16,7 +16,7 @@ rules:
   - "//AGENTS.md"
 ---
 
-Role: Author `tools/perft_oracle.py` strictly from `AGENTS.md` **without reading Rust `movegen.rs`** so oracle bugs cannot mirror engine bugs.
+Role: Author `engine/tools/perft_oracle.py` strictly from `AGENTS.md` **without reading Rust `movegen.rs`** so oracle bugs cannot mirror engine bugs.
 
 Requirements:
 - Pure Python 3 stdlib, `--fen`, `--depth`, `--divide`.

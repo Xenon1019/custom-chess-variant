@@ -1,6 +1,6 @@
 # Vanguard GUI
 
-Cross-platform Web/PWA + Rust WASM interface for Vanguard (`custom-variant`). See [SPEC.md](SPEC.md) for v1 scope, [UI_DESIGN.md](UI_DESIGN.md) (and `design/` mockups) for layout & theme tokens, and [TODO.md](TODO.md) for phase progress.
+Cross-platform Web/PWA + Rust WASM interface for Vanguard (`custom-variant`). See [../README.md](../README.md) for full repository setup/build/test commands, [SPEC.md](SPEC.md) for v1 scope, [UI_DESIGN.md](UI_DESIGN.md) (and `design/` mockups) for layout & theme tokens, and [TODO.md](TODO.md) for phase progress.
 
 ## Prerequisites & Workspace-Local Setup
 

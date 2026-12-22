@@ -16,7 +16,7 @@ Role: Review phase code for Rust safety/idioms, maintainability, and architectur
 
 Focus checks:
 - Zero external dependencies, zero compiler/clippy warnings, no unnecessary `unsafe` or globals.
-- Variant rules isolated in `src/variant.rs`; no rule duplication across modules.
+- Variant rules isolated in `engine/src/variant.rs`; no rule duplication across modules.
 - `stdout` strictly UCI-only; diagnostics on `stderr`.
 - Clean `lib` API suitable for a future GUI crate.
 - Minimal, readable, focused functions; no premature optimization or placeholder claims.

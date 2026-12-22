@@ -11,22 +11,22 @@ Design specification for the cross-platform Vanguard GUI. Canonical variant rule
 ## Architecture & Tech Stack
 
 - **Frontend (`gui/web/`)**: Vite + TypeScript + React + Tailwind CSS + `vite-plugin-pwa` (offline caching & install manifest).
-- **WASM Wrapper (`gui/wasm/`)**: Thin `wasm-bindgen` crate (`vanguard-wasm`) depending on core `vanguard` via path (`path = "../.."`), executing inside a dedicated Web Worker.
+- **WASM Wrapper (`gui/wasm/`)**: Thin `wasm-bindgen` crate (`vanguard-wasm`) depending on core `vanguard` via path (`path = "../../engine"`), executing inside a dedicated Web Worker.
 - **Pluggable Backend**: UI talks exclusively through a TypeScript `EngineAdapter` interface so a native PC backend (local server or Tauri v2) can plug in later without changing UI components.
-- **Zero-Dep Core Invariant**: Root `Cargo.toml` excludes `gui/` via `[workspace] exclude = ["gui"]` so core `vanguard` remains strictly zero-dependency. Core will only need a tiny `wasm32`-safe clock hook in `src/time.rs` (since `std::time::Instant::now()` panics on `wasm32-unknown-unknown`).
+- **Zero-Dep Core Invariant**: Core `vanguard` lives in its own standalone crate (`engine/`) with zero external dependencies, with a tiny `wasm32`-safe clock hook in `engine/src/time.rs` (since `std::time::Instant::now()` panics on `wasm32-unknown-unknown`).
 
 ## Web Worker Execution & Cancellation (No COOP/COEP)
 
 - Search runs off the main thread in a dedicated Web Worker.
 - Live `on_info` updates (depth, score, nodes, NPS, PV) stream via standard `postMessage`.
-- Mid-search abort/cancel works on any static HTTPS host **without** `SharedArrayBuffer` or COOP/COEP headers via fast Worker termination/restart (`assets/vanguard.nnue` is ~98 KB).
+- Mid-search abort/cancel works on any static HTTPS host **without** `SharedArrayBuffer` or COOP/COEP headers via fast Worker termination/restart (`engine/assets/vanguard.nnue` is ~98 KB).
 
 ## Repository Layout
 
 | Path | Purpose |
 |---|---|
 | `gui/SPEC.md` | This specification |
-| `gui/wasm/` | `vanguard-wasm` Rust/WASM crate (excluded from root Cargo workspace) |
+| `gui/wasm/` | `vanguard-wasm` Rust/WASM crate (depends on `../../engine`) |
 | `gui/web/` | Vite + TypeScript + React + Tailwind CSS PWA |
 
 ## v1 Game & Study Modes
