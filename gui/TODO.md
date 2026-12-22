@@ -11,6 +11,10 @@ Specification: [SPEC.md](SPEC.md) · Architecture: [ARCHITECTURE.md](ARCHITECTUR
 - [x] **Phase G4**: Dark-first polish, 4 board themes, Web Audio SFX + mute toggle, `localStorage` persistence & recovery, Android portrait layout tuning
 - [x] **Phase G5**: Offline PWA packaging (`vite-plugin-pwa`), `VITE_BASE` portability (`./` + subpath), app icons, static HTTPS deployment & offline verification
 
+## Bug Fixes
+
+- [x] Fix mobile page auto-scroll on move (`MoveList` `scrollIntoView` scrolls document viewport instead of only the move list container)
+
 ## Deferred GUI Backlog (Post-v1)
 
 - Engine vs Engine mode (e.g., NNUE vs HCE)

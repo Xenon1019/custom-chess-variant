@@ -39,6 +39,7 @@ export function MoveList({
   onJumpEnd,
   hideTransport = false,
 }: MoveListProps) {
+  const listRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef<HTMLButtonElement | null>(null);
   const displayMoves = notation === 'san' ? movesSan : movesUci;
   const totalPlies = movesUci.length;
@@ -84,7 +85,28 @@ export function MoveList({
   }, [displayMoves, startFullmove, startSide]);
 
   useEffect(() => {
-    activeRef.current?.scrollIntoView?.({ block: 'nearest' });
+    const container = listRef.current;
+    if (!container) {
+      return;
+    }
+    if (viewPly === 0) {
+      container.scrollTop = 0;
+      return;
+    }
+    const activeEl = activeRef.current;
+    if (!activeEl) {
+      return;
+    }
+    const containerRect = container.getBoundingClientRect();
+    if (containerRect.height <= 0) {
+      return;
+    }
+    const activeRect = activeEl.getBoundingClientRect();
+    if (activeRect.top < containerRect.top) {
+      container.scrollTop -= containerRect.top - activeRect.top;
+    } else if (activeRect.bottom > containerRect.bottom) {
+      container.scrollTop += activeRect.bottom - containerRect.bottom;
+    }
   }, [viewPly]);
 
   return (
@@ -125,7 +147,10 @@ export function MoveList({
         </div>
       </div>
 
-      <div className="min-h-[120px] max-h-[280px] flex-1 overflow-y-auto px-1.5 py-1.5">
+      <div
+        ref={listRef}
+        className="min-h-[120px] max-h-[280px] flex-1 overflow-y-auto px-1.5 py-1.5"
+      >
         {rows.length === 0 ? (
           <div className="px-2 py-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
             No moves played yet.
