@@ -32,8 +32,20 @@ npm --prefix gui/web run typecheck
 npm --prefix gui/web run lint
 npm --prefix gui/web run test
 npm --prefix gui/web run build
+npm --prefix gui/web run verify:pwa # verify manifest, icons, SW precache, base, zero CDN/COOP-COEP
 npm --prefix gui/web run preview
+
+# Subpath static HTTPS build (e.g. GitHub Pages project site)
+VITE_BASE=/chess-variant/ npm --prefix gui/web run build
+node gui/scripts/verify-pwa-dist.mjs --base /chess-variant/
 ```
+
+## Offline PWA & Static HTTPS Hosting
+
+- Regenerate app icons & favicon locally (zero external deps): `python3 gui/scripts/generate-icons.py`.
+- Deploy `gui/web/dist/` to any static HTTPS host (GitHub Pages, Cloudflare Pages, Netlify) — **no COOP/COEP headers required** (`SharedArrayBuffer` is not used).
+- `manifest.webmanifest`, Service Worker (`sw.js`), `vanguard_wasm_bg-*.wasm`, worker, JS/CSS, and icons are all precached for 100% offline use.
+- **Install**: Open over HTTPS (or `http://localhost` via `npm --prefix gui/web run preview`) and choose **Install Vanguard** (Chrome/Edge desktop) or **Add to Home screen / Install app** (Android Chrome).
 
 ## Clean Uninstall (Workspace Tooling)
 

@@ -8,5 +8,6 @@ __pycache__/
 /gui/wasm/pkg
 /gui/web/node_modules
 /gui/web/dist
+/gui/web/dev-dist
 /gui/web/.vite
 /gui/web/src/wasm-pkg
