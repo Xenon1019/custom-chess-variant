@@ -556,7 +556,11 @@ impl Searcher {
                     self.acc_stack.accs[ply],
                     Accumulator::refresh(self.nnue_net, pos)
                 );
-                self.acc_stack.accs[ply].evaluate(self.nnue_net, pos.side_to_move())
+                self.acc_stack.accs[ply].evaluate(
+                    self.nnue_net,
+                    pos.side_to_move(),
+                    pos.occupancy().count(),
+                )
             }
             EvalMode::Hce => eval::evaluate_hce(pos),
         };

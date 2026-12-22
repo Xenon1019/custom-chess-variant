@@ -6,19 +6,35 @@ use crate::search::MATE_THRESHOLD;
 use crate::types::{Color, Piece, Square};
 
 pub const INPUT_SIZE: usize = 768;
-pub const HIDDEN_SIZE: usize = 64;
+pub const HIDDEN_SIZE: usize = 128;
 pub const OUTPUT_INPUT_SIZE: usize = HIDDEN_SIZE * 2;
+pub const OUTPUT_BUCKETS: usize = 8;
 pub const QA: i16 = 128;
 pub const QB: i16 = 64;
 pub const SCALE: i16 = 400;
+/// Maximum allowed magnitude for quantized output weights (`i16`).
+pub const OUT_WEIGHT_MAX: i16 = 1024;
 
 const _: () = assert!(HIDDEN_SIZE.is_multiple_of(16));
+const _: () = assert!(HIDDEN_SIZE == 128);
 
 const MAGIC: &[u8; 4] = b"VGNN";
-const VERSION: u32 = 1;
-const HEADER_LEN: usize = 4 + 4 + 2 + 2 + 2 + 2 + 2; // 18 bytes
-const WEIGHTS_I16_COUNT: usize = INPUT_SIZE * HIDDEN_SIZE + HIDDEN_SIZE + OUTPUT_INPUT_SIZE + 1;
+const VERSION: u32 = 2;
+const HEADER_LEN: usize = 4 + 4 + 2 + 2 + 2 + 2 + 2 + 2; // 20 bytes
+const WEIGHTS_I16_COUNT: usize =
+    INPUT_SIZE * HIDDEN_SIZE + HIDDEN_SIZE + OUTPUT_BUCKETS * OUTPUT_INPUT_SIZE + OUTPUT_BUCKETS;
 pub const EXPECTED_FILE_LEN: usize = HEADER_LEN + WEIGHTS_I16_COUNT * 2;
+
+/// Maps total piece count (`2..=32`) to a material-phase output bucket in `0..OUTPUT_BUCKETS`.
+#[inline]
+pub const fn output_bucket(piece_count: u32) -> usize {
+    let b = (piece_count.saturating_sub(2) / 4) as usize;
+    if b >= OUTPUT_BUCKETS {
+        OUTPUT_BUCKETS - 1
+    } else {
+        b
+    }
+}
 
 /// Maps a piece to its perspective-relative feature index in `0..768`.
 /// Black vertically mirrors ranks (`sq.raw() ^ 56`) so evaluations are exactly color-symmetric.
@@ -53,8 +69,8 @@ fn boxed_feat_weights() -> Box<[[i16; HIDDEN_SIZE]; INPUT_SIZE]> {
 pub struct NnueNet {
     pub feat_weights: Box<[[i16; HIDDEN_SIZE]; INPUT_SIZE]>,
     pub feat_bias: [i16; HIDDEN_SIZE],
-    pub out_weights: [i16; OUTPUT_INPUT_SIZE],
-    pub out_bias: i16,
+    pub out_weights: [[i16; OUTPUT_INPUT_SIZE]; OUTPUT_BUCKETS],
+    pub out_bias: [i16; OUTPUT_BUCKETS],
 }
 
 impl NnueNet {
@@ -62,8 +78,8 @@ impl NnueNet {
         Self {
             feat_weights: boxed_feat_weights(),
             feat_bias: [0i16; HIDDEN_SIZE],
-            out_weights: [0i16; OUTPUT_INPUT_SIZE],
-            out_bias: 0,
+            out_weights: [[0i16; OUTPUT_INPUT_SIZE]; OUTPUT_BUCKETS],
+            out_bias: [0i16; OUTPUT_BUCKETS],
         }
     }
 
@@ -77,13 +93,15 @@ impl NnueNet {
         let version = read_u32(bytes, 4);
         let input_size = read_u16(bytes, 8) as usize;
         let hidden_size = read_u16(bytes, 10) as usize;
-        let qa = read_i16(bytes, 12);
-        let qb = read_i16(bytes, 14);
-        let scale = read_i16(bytes, 16);
+        let output_buckets = read_u16(bytes, 12) as usize;
+        let qa = read_i16(bytes, 14);
+        let qb = read_i16(bytes, 16);
+        let scale = read_i16(bytes, 18);
 
         if version != VERSION
             || input_size != INPUT_SIZE
             || hidden_size != HIDDEN_SIZE
+            || output_buckets != OUTPUT_BUCKETS
             || qa != QA
             || qb != QB
             || scale != SCALE
@@ -104,12 +122,22 @@ impl NnueNet {
             *b = read_i16(bytes, offset);
             offset += 2;
         }
-        let mut out_weights = [0i16; OUTPUT_INPUT_SIZE];
-        for w in &mut out_weights {
-            *w = read_i16(bytes, offset);
+        let mut out_weights = [[0i16; OUTPUT_INPUT_SIZE]; OUTPUT_BUCKETS];
+        for bucket in &mut out_weights {
+            for w in bucket.iter_mut() {
+                let val = read_i16(bytes, offset);
+                if !(-OUT_WEIGHT_MAX..=OUT_WEIGHT_MAX).contains(&val) {
+                    return Err("NNUE output weight out of safe range");
+                }
+                *w = val;
+                offset += 2;
+            }
+        }
+        let mut out_bias = [0i16; OUTPUT_BUCKETS];
+        for b in &mut out_bias {
+            *b = read_i16(bytes, offset);
             offset += 2;
         }
-        let out_bias = read_i16(bytes, offset);
 
         Ok(Self {
             feat_weights,
@@ -125,6 +153,7 @@ impl NnueNet {
         out.extend_from_slice(&VERSION.to_le_bytes());
         out.extend_from_slice(&(INPUT_SIZE as u16).to_le_bytes());
         out.extend_from_slice(&(HIDDEN_SIZE as u16).to_le_bytes());
+        out.extend_from_slice(&(OUTPUT_BUCKETS as u16).to_le_bytes());
         out.extend_from_slice(&QA.to_le_bytes());
         out.extend_from_slice(&QB.to_le_bytes());
         out.extend_from_slice(&SCALE.to_le_bytes());
@@ -136,10 +165,14 @@ impl NnueNet {
         for &b in &self.feat_bias {
             out.extend_from_slice(&b.to_le_bytes());
         }
-        for &w in &self.out_weights {
-            out.extend_from_slice(&w.to_le_bytes());
+        for bucket in &self.out_weights {
+            for &w in bucket {
+                out.extend_from_slice(&w.to_le_bytes());
+            }
         }
-        out.extend_from_slice(&self.out_bias.to_le_bytes());
+        for &b in &self.out_bias {
+            out.extend_from_slice(&b.to_le_bytes());
+        }
         out
     }
 }
@@ -158,6 +191,14 @@ impl Default for Accumulator {
             black: [0i16; HIDDEN_SIZE],
         }
     }
+}
+
+#[inline]
+fn scale_output(dot: i64, out_bias: i16) -> i32 {
+    let qa2 = QA as i64 * QA as i64;
+    let total = dot + out_bias as i64 * qa2;
+    let raw = ((total * SCALE as i64) / (qa2 * QB as i64)) as i32;
+    raw.clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1)
 }
 
 impl Accumulator {
@@ -278,14 +319,14 @@ impl Accumulator {
     }
 
     #[inline]
-    pub fn evaluate(&self, net: &NnueNet, side_to_move: Color) -> i32 {
+    pub fn evaluate(&self, net: &NnueNet, side_to_move: Color, piece_count: u32) -> i32 {
         let (us_acc, them_acc) = match side_to_move {
             Color::White => (&self.white, &self.black),
             Color::Black => (&self.black, &self.white),
         };
-        let sum = net.out_bias as i32 + crelu_dot(us_acc, them_acc, &net.out_weights);
-        let raw = ((sum as i64 * SCALE as i64) / (QA as i64 * QB as i64)) as i32;
-        raw.clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1)
+        let bucket = output_bucket(piece_count);
+        let dot = screlu_dot(us_acc, them_acc, &net.out_weights[bucket]);
+        scale_output(dot, net.out_bias[bucket])
     }
 }
 
@@ -357,17 +398,17 @@ fn vec_sub_sub_add_scalar(
     ))
 ))]
 #[inline]
-fn crelu_dot_scalar(
+fn screlu_dot_scalar(
     us_acc: &[i16; HIDDEN_SIZE],
     them_acc: &[i16; HIDDEN_SIZE],
     out_weights: &[i16; OUTPUT_INPUT_SIZE],
-) -> i32 {
-    let mut sum = 0i32;
+) -> i64 {
+    let mut sum = 0i64;
     for i in 0..HIDDEN_SIZE {
-        let u = us_acc[i].clamp(0, QA) as i32;
-        let t = them_acc[i].clamp(0, QA) as i32;
-        sum += u * out_weights[i] as i32;
-        sum += t * out_weights[HIDDEN_SIZE + i] as i32;
+        let u = us_acc[i].clamp(0, QA) as i64;
+        let t = them_acc[i].clamp(0, QA) as i64;
+        sum += (u * u) * out_weights[i] as i64;
+        sum += (t * t) * out_weights[HIDDEN_SIZE + i] as i64;
     }
     sum
 }
@@ -377,151 +418,131 @@ mod simd_x86 {
     use std::arch::x86_64::*;
 
     use super::{
-        feature_index, Accumulator, NnueNet, HIDDEN_SIZE, MATE_THRESHOLD, OUTPUT_INPUT_SIZE, QA,
-        QB, SCALE,
+        feature_index, output_bucket, scale_output, Accumulator, NnueNet, HIDDEN_SIZE,
+        OUTPUT_INPUT_SIZE, QA,
     };
     use crate::board::Position;
     use crate::types::{Color, Piece};
 
+    #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn refresh_regs_avx2(net: &NnueNet, pos: &Position) -> ([__m256i; 4], [__m256i; 4]) {
-        let bias_ptr = net.feat_bias.as_ptr();
-        let mut w = [
-            _mm256_loadu_si256(bias_ptr as *const __m256i),
-            _mm256_loadu_si256(bias_ptr.add(16) as *const __m256i),
-            _mm256_loadu_si256(bias_ptr.add(32) as *const __m256i),
-            _mm256_loadu_si256(bias_ptr.add(48) as *const __m256i),
-        ];
-        let mut b = w;
+    unsafe fn hsum_epi32_to_i64(acc: __m256i) -> i64 {
+        let mut lanes = [0i32; 8];
+        _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, acc);
+        lanes[0] as i64
+            + lanes[1] as i64
+            + lanes[2] as i64
+            + lanes[3] as i64
+            + lanes[4] as i64
+            + lanes[5] as i64
+            + lanes[6] as i64
+            + lanes[7] as i64
+    }
 
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn collect_perspective_feats(pos: &Position, perspective: Color) -> ([u16; 32], usize) {
+        let mut feats = [0u16; 32];
+        let mut len = 0usize;
         for color in Color::ALL {
             for piece in Piece::ALL {
                 for sq in pos.color_piece_occupancy(color, piece) {
-                    let w_ptr = net.feat_weights[feature_index(Color::White, color, piece, sq)]
-                        .as_ptr();
-                    let b_ptr = net.feat_weights[feature_index(Color::Black, color, piece, sq)]
-                        .as_ptr();
-                    w[0] = _mm256_add_epi16(w[0], _mm256_loadu_si256(w_ptr as *const __m256i));
-                    w[1] = _mm256_add_epi16(
-                        w[1],
-                        _mm256_loadu_si256(w_ptr.add(16) as *const __m256i),
-                    );
-                    w[2] = _mm256_add_epi16(
-                        w[2],
-                        _mm256_loadu_si256(w_ptr.add(32) as *const __m256i),
-                    );
-                    w[3] = _mm256_add_epi16(
-                        w[3],
-                        _mm256_loadu_si256(w_ptr.add(48) as *const __m256i),
-                    );
-
-                    b[0] = _mm256_add_epi16(b[0], _mm256_loadu_si256(b_ptr as *const __m256i));
-                    b[1] = _mm256_add_epi16(
-                        b[1],
-                        _mm256_loadu_si256(b_ptr.add(16) as *const __m256i),
-                    );
-                    b[2] = _mm256_add_epi16(
-                        b[2],
-                        _mm256_loadu_si256(b_ptr.add(32) as *const __m256i),
-                    );
-                    b[3] = _mm256_add_epi16(
-                        b[3],
-                        _mm256_loadu_si256(b_ptr.add(48) as *const __m256i),
-                    );
+                    if len < 32 {
+                        feats[len] = feature_index(perspective, color, piece, sq) as u16;
+                        len += 1;
+                    }
                 }
             }
         }
-        (w, b)
+        (feats, len)
     }
 
+    #[inline]
     #[target_feature(enable = "avx2")]
-    unsafe fn crelu_dot_regs_avx2(
-        u: [__m256i; 4],
-        t: [__m256i; 4],
-        out_weights: &[i16; OUTPUT_INPUT_SIZE],
-    ) -> i32 {
+    unsafe fn accumulate_perspective_regs(
+        net: &NnueNet,
+        feats: &[u16],
+    ) -> [__m256i; 8] {
+        let bp = net.feat_bias.as_ptr();
+        let mut r = [
+            _mm256_loadu_si256(bp as *const __m256i),
+            _mm256_loadu_si256(bp.add(16) as *const __m256i),
+            _mm256_loadu_si256(bp.add(32) as *const __m256i),
+            _mm256_loadu_si256(bp.add(48) as *const __m256i),
+            _mm256_loadu_si256(bp.add(64) as *const __m256i),
+            _mm256_loadu_si256(bp.add(80) as *const __m256i),
+            _mm256_loadu_si256(bp.add(96) as *const __m256i),
+            _mm256_loadu_si256(bp.add(112) as *const __m256i),
+        ];
+
+        for &fi in feats {
+            let wp = net.feat_weights[fi as usize].as_ptr();
+            r[0] = _mm256_add_epi16(r[0], _mm256_loadu_si256(wp as *const __m256i));
+            r[1] = _mm256_add_epi16(r[1], _mm256_loadu_si256(wp.add(16) as *const __m256i));
+            r[2] = _mm256_add_epi16(r[2], _mm256_loadu_si256(wp.add(32) as *const __m256i));
+            r[3] = _mm256_add_epi16(r[3], _mm256_loadu_si256(wp.add(48) as *const __m256i));
+            r[4] = _mm256_add_epi16(r[4], _mm256_loadu_si256(wp.add(64) as *const __m256i));
+            r[5] = _mm256_add_epi16(r[5], _mm256_loadu_si256(wp.add(80) as *const __m256i));
+            r[6] = _mm256_add_epi16(r[6], _mm256_loadu_si256(wp.add(96) as *const __m256i));
+            r[7] = _mm256_add_epi16(r[7], _mm256_loadu_si256(wp.add(112) as *const __m256i));
+        }
+        r
+    }
+
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    unsafe fn screlu_accum_half_regs(
+        acc: &mut __m256i,
+        r: &[__m256i; 8],
+        ow_ptr: *const i16,
+    ) {
         let zero = _mm256_setzero_si256();
         let qa = _mm256_set1_epi16(QA);
-        let ow_ptr = out_weights.as_ptr();
-        let mut acc = _mm256_setzero_si256();
-
-        let u0 = _mm256_min_epi16(_mm256_max_epi16(u[0], zero), qa);
-        let u1 = _mm256_min_epi16(_mm256_max_epi16(u[1], zero), qa);
-        let u2 = _mm256_min_epi16(_mm256_max_epi16(u[2], zero), qa);
-        let u3 = _mm256_min_epi16(_mm256_max_epi16(u[3], zero), qa);
-        acc = _mm256_add_epi32(
-            acc,
-            _mm256_madd_epi16(u0, _mm256_loadu_si256(ow_ptr as *const __m256i)),
-        );
-        acc = _mm256_add_epi32(
-            acc,
-            _mm256_madd_epi16(u1, _mm256_loadu_si256(ow_ptr.add(16) as *const __m256i)),
-        );
-        acc = _mm256_add_epi32(
-            acc,
-            _mm256_madd_epi16(u2, _mm256_loadu_si256(ow_ptr.add(32) as *const __m256i)),
-        );
-        acc = _mm256_add_epi32(
-            acc,
-            _mm256_madd_epi16(u3, _mm256_loadu_si256(ow_ptr.add(48) as *const __m256i)),
-        );
-
-        let t0 = _mm256_min_epi16(_mm256_max_epi16(t[0], zero), qa);
-        let t1 = _mm256_min_epi16(_mm256_max_epi16(t[1], zero), qa);
-        let t2 = _mm256_min_epi16(_mm256_max_epi16(t[2], zero), qa);
-        let t3 = _mm256_min_epi16(_mm256_max_epi16(t[3], zero), qa);
-        acc = _mm256_add_epi32(
-            acc,
-            _mm256_madd_epi16(t0, _mm256_loadu_si256(ow_ptr.add(64) as *const __m256i)),
-        );
-        acc = _mm256_add_epi32(
-            acc,
-            _mm256_madd_epi16(t1, _mm256_loadu_si256(ow_ptr.add(80) as *const __m256i)),
-        );
-        acc = _mm256_add_epi32(
-            acc,
-            _mm256_madd_epi16(t2, _mm256_loadu_si256(ow_ptr.add(96) as *const __m256i)),
-        );
-        acc = _mm256_add_epi32(
-            acc,
-            _mm256_madd_epi16(t3, _mm256_loadu_si256(ow_ptr.add(112) as *const __m256i)),
-        );
-
-        let hi = _mm256_extracti128_si256::<1>(acc);
-        let lo = _mm256_castsi256_si128(acc);
-        let sum4 = _mm_add_epi32(lo, hi);
-        let sum2 = _mm_add_epi32(sum4, _mm_shuffle_epi32::<0b01_00_11_10>(sum4));
-        let sum1 = _mm_add_epi32(sum2, _mm_shuffle_epi32::<0b10_11_00_01>(sum2));
-        _mm_cvtsi128_si32(sum1)
+        for (k, &v) in r.iter().enumerate() {
+            let c = _mm256_min_epi16(_mm256_max_epi16(v, zero), qa);
+            let sq = _mm256_mullo_epi16(c, c);
+            let w = _mm256_loadu_si256(ow_ptr.add(k * 16) as *const __m256i);
+            *acc = _mm256_add_epi32(*acc, _mm256_madd_epi16(sq, w));
+        }
     }
 
     #[target_feature(enable = "avx2")]
     pub unsafe fn refresh_avx2(net: &NnueNet, pos: &Position) -> Accumulator {
-        let (w, b) = refresh_regs_avx2(net, pos);
+        let (wf, wlen) = collect_perspective_feats(pos, Color::White);
+        let (bf, blen) = collect_perspective_feats(pos, Color::Black);
+
         let mut acc = Accumulator::default();
+        let w = accumulate_perspective_regs(net, &wf[..wlen]);
         let wp = acc.white.as_mut_ptr();
+        for (k, &reg) in w.iter().enumerate() {
+            _mm256_storeu_si256(wp.add(k * 16) as *mut __m256i, reg);
+        }
+
+        let b = accumulate_perspective_regs(net, &bf[..blen]);
         let bp = acc.black.as_mut_ptr();
-        _mm256_storeu_si256(wp as *mut __m256i, w[0]);
-        _mm256_storeu_si256(wp.add(16) as *mut __m256i, w[1]);
-        _mm256_storeu_si256(wp.add(32) as *mut __m256i, w[2]);
-        _mm256_storeu_si256(wp.add(48) as *mut __m256i, w[3]);
-        _mm256_storeu_si256(bp as *mut __m256i, b[0]);
-        _mm256_storeu_si256(bp.add(16) as *mut __m256i, b[1]);
-        _mm256_storeu_si256(bp.add(32) as *mut __m256i, b[2]);
-        _mm256_storeu_si256(bp.add(48) as *mut __m256i, b[3]);
+        for (k, &reg) in b.iter().enumerate() {
+            _mm256_storeu_si256(bp.add(k * 16) as *mut __m256i, reg);
+        }
         acc
     }
 
     #[target_feature(enable = "avx2")]
     pub unsafe fn evaluate_pos_avx2(net: &NnueNet, pos: &Position) -> i32 {
-        let (w, b) = refresh_regs_avx2(net, pos);
-        let (u, t) = match pos.side_to_move() {
-            Color::White => (w, b),
-            Color::Black => (b, w),
-        };
-        let sum = net.out_bias as i32 + crelu_dot_regs_avx2(u, t, &net.out_weights);
-        let raw = ((sum as i64 * SCALE as i64) / (QA as i64 * QB as i64)) as i32;
-        raw.clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1)
+        let stm = pos.side_to_move();
+        let bucket = output_bucket(pos.occupancy().count());
+        let ow_ptr = net.out_weights[bucket].as_ptr();
+
+        let (us_feats, us_len) = collect_perspective_feats(pos, stm);
+        let (them_feats, them_len) = collect_perspective_feats(pos, stm.opposite());
+
+        let mut acc = _mm256_setzero_si256();
+        let us_regs = accumulate_perspective_regs(net, &us_feats[..us_len]);
+        screlu_accum_half_regs(&mut acc, &us_regs, ow_ptr);
+
+        let them_regs = accumulate_perspective_regs(net, &them_feats[..them_len]);
+        screlu_accum_half_regs(&mut acc, &them_regs, ow_ptr.add(HIDDEN_SIZE));
+
+        scale_output(hsum_epi32_to_i64(acc), net.out_bias[bucket])
     }
 
     #[target_feature(enable = "avx2")]
@@ -604,11 +625,11 @@ mod simd_x86 {
     }
 
     #[target_feature(enable = "avx2")]
-    pub unsafe fn crelu_dot_avx2(
+    pub unsafe fn screlu_dot_avx2(
         us_acc: &[i16; HIDDEN_SIZE],
         them_acc: &[i16; HIDDEN_SIZE],
         out_weights: &[i16; OUTPUT_INPUT_SIZE],
-    ) -> i32 {
+    ) -> i64 {
         let zero = _mm256_setzero_si256();
         let qa = _mm256_set1_epi16(QA);
         let mut acc = _mm256_setzero_si256();
@@ -617,25 +638,22 @@ mod simd_x86 {
         while i < HIDDEN_SIZE {
             let u = _mm256_loadu_si256(us_acc.as_ptr().add(i) as *const __m256i);
             let uc = _mm256_min_epi16(_mm256_max_epi16(u, zero), qa);
+            let usq = _mm256_mullo_epi16(uc, uc);
             let uw = _mm256_loadu_si256(out_weights.as_ptr().add(i) as *const __m256i);
-            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(uc, uw));
+            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(usq, uw));
 
             let t = _mm256_loadu_si256(them_acc.as_ptr().add(i) as *const __m256i);
             let tc = _mm256_min_epi16(_mm256_max_epi16(t, zero), qa);
+            let tsq = _mm256_mullo_epi16(tc, tc);
             let tw = _mm256_loadu_si256(
                 out_weights.as_ptr().add(HIDDEN_SIZE + i) as *const __m256i,
             );
-            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(tc, tw));
+            acc = _mm256_add_epi32(acc, _mm256_madd_epi16(tsq, tw));
 
             i += 16;
         }
 
-        let hi = _mm256_extracti128_si256::<1>(acc);
-        let lo = _mm256_castsi256_si128(acc);
-        let sum4 = _mm_add_epi32(lo, hi);
-        let sum2 = _mm_add_epi32(sum4, _mm_shuffle_epi32::<0b01_00_11_10>(sum4));
-        let sum1 = _mm_add_epi32(sum2, _mm_shuffle_epi32::<0b10_11_00_01>(sum2));
-        _mm_cvtsi128_si32(sum1)
+        hsum_epi32_to_i64(acc)
     }
 
     #[inline]
@@ -692,11 +710,11 @@ mod simd_x86 {
 
     #[inline]
     #[target_feature(enable = "sse2")]
-    pub unsafe fn crelu_dot_sse2(
+    pub unsafe fn screlu_dot_sse2(
         us_acc: &[i16; HIDDEN_SIZE],
         them_acc: &[i16; HIDDEN_SIZE],
         out_weights: &[i16; OUTPUT_INPUT_SIZE],
-    ) -> i32 {
+    ) -> i64 {
         let zero = _mm_setzero_si128();
         let qa = _mm_set1_epi16(QA);
         let mut acc = _mm_setzero_si128();
@@ -705,22 +723,24 @@ mod simd_x86 {
         while i < HIDDEN_SIZE {
             let u = _mm_loadu_si128(us_acc.as_ptr().add(i) as *const __m128i);
             let uc = _mm_min_epi16(_mm_max_epi16(u, zero), qa);
+            let usq = _mm_mullo_epi16(uc, uc);
             let uw = _mm_loadu_si128(out_weights.as_ptr().add(i) as *const __m128i);
-            acc = _mm_add_epi32(acc, _mm_madd_epi16(uc, uw));
+            acc = _mm_add_epi32(acc, _mm_madd_epi16(usq, uw));
 
             let t = _mm_loadu_si128(them_acc.as_ptr().add(i) as *const __m128i);
             let tc = _mm_min_epi16(_mm_max_epi16(t, zero), qa);
+            let tsq = _mm_mullo_epi16(tc, tc);
             let tw = _mm_loadu_si128(
                 out_weights.as_ptr().add(HIDDEN_SIZE + i) as *const __m128i,
             );
-            acc = _mm_add_epi32(acc, _mm_madd_epi16(tc, tw));
+            acc = _mm_add_epi32(acc, _mm_madd_epi16(tsq, tw));
 
             i += 8;
         }
 
-        let sum2 = _mm_add_epi32(acc, _mm_shuffle_epi32::<0b01_00_11_10>(acc));
-        let sum1 = _mm_add_epi32(sum2, _mm_shuffle_epi32::<0b10_11_00_01>(sum2));
-        _mm_cvtsi128_si32(sum1)
+        let mut lanes = [0i32; 4];
+        _mm_storeu_si128(lanes.as_mut_ptr() as *mut __m128i, acc);
+        lanes[0] as i64 + lanes[1] as i64 + lanes[2] as i64 + lanes[3] as i64
     }
 }
 
@@ -781,11 +801,11 @@ mod simd_neon {
     }
 
     #[inline]
-    pub unsafe fn crelu_dot_neon(
+    pub unsafe fn screlu_dot_neon(
         us_acc: &[i16; HIDDEN_SIZE],
         them_acc: &[i16; HIDDEN_SIZE],
         out_weights: &[i16; OUTPUT_INPUT_SIZE],
-    ) -> i32 {
+    ) -> i64 {
         let zero = vdupq_n_s16(0);
         let qa = vdupq_n_s16(QA);
         let mut acc = vdupq_n_s32(0);
@@ -794,20 +814,25 @@ mod simd_neon {
         while i < HIDDEN_SIZE {
             let u = vld1q_s16(us_acc.as_ptr().add(i));
             let uc = vminq_s16(vmaxq_s16(u, zero), qa);
+            let usq = vmulq_s16(uc, uc);
             let uw = vld1q_s16(out_weights.as_ptr().add(i));
-            acc = vmlal_s16(acc, vget_low_s16(uc), vget_low_s16(uw));
-            acc = vmlal_s16(acc, vget_high_s16(uc), vget_high_s16(uw));
+            acc = vmlal_s16(acc, vget_low_s16(usq), vget_low_s16(uw));
+            acc = vmlal_s16(acc, vget_high_s16(usq), vget_high_s16(uw));
 
             let t = vld1q_s16(them_acc.as_ptr().add(i));
             let tc = vminq_s16(vmaxq_s16(t, zero), qa);
+            let tsq = vmulq_s16(tc, tc);
             let tw = vld1q_s16(out_weights.as_ptr().add(HIDDEN_SIZE + i));
-            acc = vmlal_s16(acc, vget_low_s16(tc), vget_low_s16(tw));
-            acc = vmlal_s16(acc, vget_high_s16(tc), vget_high_s16(tw));
+            acc = vmlal_s16(acc, vget_low_s16(tsq), vget_low_s16(tw));
+            acc = vmlal_s16(acc, vget_high_s16(tsq), vget_high_s16(tw));
 
             i += 8;
         }
 
-        vaddvq_s32(acc)
+        vgetq_lane_s32::<0>(acc) as i64
+            + vgetq_lane_s32::<1>(acc) as i64
+            + vgetq_lane_s32::<2>(acc) as i64
+            + vgetq_lane_s32::<3>(acc) as i64
     }
 }
 
@@ -880,36 +905,36 @@ fn vec_sub_sub_add_fallback(
 }
 
 #[inline]
-fn crelu_dot(
+fn screlu_dot(
     us_acc: &[i16; HIDDEN_SIZE],
     them_acc: &[i16; HIDDEN_SIZE],
     out_weights: &[i16; OUTPUT_INPUT_SIZE],
-) -> i32 {
+) -> i64 {
     #[cfg(target_arch = "x86_64")]
     {
         #[cfg(target_feature = "avx2")]
         unsafe {
-            return simd_x86::crelu_dot_avx2(us_acc, them_acc, out_weights);
+            return simd_x86::screlu_dot_avx2(us_acc, them_acc, out_weights);
         }
         #[cfg(not(target_feature = "avx2"))]
         {
             if std::arch::is_x86_feature_detected!("avx2") {
-                unsafe { simd_x86::crelu_dot_avx2(us_acc, them_acc, out_weights) }
+                unsafe { simd_x86::screlu_dot_avx2(us_acc, them_acc, out_weights) }
             } else {
-                unsafe { simd_x86::crelu_dot_sse2(us_acc, them_acc, out_weights) }
+                unsafe { simd_x86::screlu_dot_sse2(us_acc, them_acc, out_weights) }
             }
         }
     }
     #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
     unsafe {
-        simd_neon::crelu_dot_neon(us_acc, them_acc, out_weights)
+        simd_neon::screlu_dot_neon(us_acc, them_acc, out_weights)
     }
     #[cfg(not(any(
         target_arch = "x86_64",
         all(target_arch = "aarch64", target_feature = "neon")
     )))]
     {
-        crelu_dot_scalar(us_acc, them_acc, out_weights)
+        screlu_dot_scalar(us_acc, them_acc, out_weights)
     }
 }
 
@@ -940,7 +965,11 @@ pub fn evaluate(pos: &Position) -> i32 {
             }
         }
     }
-    Accumulator::refresh_fallback(net, pos).evaluate(net, pos.side_to_move())
+    Accumulator::refresh_fallback(net, pos).evaluate(
+        net,
+        pos.side_to_move(),
+        pos.occupancy().count(),
+    )
 }
 
 #[inline]
@@ -989,6 +1018,31 @@ mod tests {
     }
 
     #[test]
+    fn output_bucket_bounds() {
+        assert_eq!(output_bucket(0), 0);
+        assert_eq!(output_bucket(2), 0);
+        assert_eq!(output_bucket(5), 0);
+        assert_eq!(output_bucket(6), 1);
+        assert_eq!(output_bucket(29), 6);
+        assert_eq!(output_bucket(30), 7);
+        assert_eq!(output_bucket(32), 7);
+        assert_eq!(output_bucket(64), 7);
+    }
+
+    #[test]
+    fn from_bytes_rejects_out_of_range_output_weights() {
+        let mut net = NnueNet::zeroed();
+        net.out_weights[0][0] = OUT_WEIGHT_MAX;
+        assert!(NnueNet::from_bytes(&net.to_bytes()).is_ok());
+
+        net.out_weights[0][0] = OUT_WEIGHT_MAX + 1;
+        assert!(NnueNet::from_bytes(&net.to_bytes()).is_err());
+
+        net.out_weights[0][0] = -(OUT_WEIGHT_MAX + 1);
+        assert!(NnueNet::from_bytes(&net.to_bytes()).is_err());
+    }
+
+    #[test]
     fn simd_kernels_match_scalar_bit_exact() {
         let prev = pattern_array(1);
         let sub1 = pattern_array(2);
@@ -997,14 +1051,15 @@ mod tests {
 
         let mut out_w = [0i16; OUTPUT_INPUT_SIZE];
         for (i, w) in out_w.iter_mut().enumerate() {
-            *w = ((i as i32 * 131 - 5000) % 20_000 - 10_000) as i16;
+            let v = ((i as i32 * 131 - 500) % (OUT_WEIGHT_MAX as i32 * 2 + 1)) - OUT_WEIGHT_MAX as i32;
+            *w = v as i16;
         }
-        out_w[0] = i16::MIN;
-        out_w[1] = i16::MAX;
-        out_w[HIDDEN_SIZE] = i16::MAX;
-        out_w[HIDDEN_SIZE + 1] = i16::MIN;
+        out_w[0] = -OUT_WEIGHT_MAX;
+        out_w[1] = OUT_WEIGHT_MAX;
+        out_w[HIDDEN_SIZE] = OUT_WEIGHT_MAX;
+        out_w[HIDDEN_SIZE + 1] = -OUT_WEIGHT_MAX;
 
-        // Dispatched kernels vs scalar.
+        // Dispatched/fallback kernels vs scalar.
         let mut d_add_ref = prev;
         let mut d_add_got = prev;
         vec_add_inplace_scalar(&mut d_add_ref, &add);
@@ -1023,8 +1078,8 @@ mod tests {
         vec_sub_sub_add_fallback(&mut d_ssa_got, &prev, &sub1, &sub2, &add);
         assert_eq!(d_ssa_got, d_ssa_ref);
 
-        let dot_ref = crelu_dot_scalar(&prev, &sub1, &out_w);
-        assert_eq!(crelu_dot(&prev, &sub1, &out_w), dot_ref);
+        let dot_ref = screlu_dot_scalar(&prev, &sub1, &out_w);
+        assert_eq!(screlu_dot(&prev, &sub1, &out_w), dot_ref);
 
         // Explicitly verify both SSE2 and AVX2 on x86_64.
         #[cfg(target_arch = "x86_64")]
@@ -1036,7 +1091,7 @@ mod tests {
                 simd_x86::vec_add_inplace_sse2(&mut s_add, &add);
                 simd_x86::vec_sub_add_sse2(&mut s_sa, &prev, &sub1, &add);
                 simd_x86::vec_sub_sub_add_sse2(&mut s_ssa, &prev, &sub1, &sub2, &add);
-                assert_eq!(simd_x86::crelu_dot_sse2(&prev, &sub1, &out_w), dot_ref);
+                assert_eq!(simd_x86::screlu_dot_sse2(&prev, &sub1, &out_w), dot_ref);
             }
             assert_eq!(s_add, d_add_ref);
             assert_eq!(s_sa, d_sa_ref);
@@ -1050,7 +1105,7 @@ mod tests {
                     simd_x86::vec_add_inplace_avx2(&mut a_add, &add);
                     simd_x86::vec_sub_add_avx2(&mut a_sa, &prev, &sub1, &add);
                     simd_x86::vec_sub_sub_add_avx2(&mut a_ssa, &prev, &sub1, &sub2, &add);
-                    assert_eq!(simd_x86::crelu_dot_avx2(&prev, &sub1, &out_w), dot_ref);
+                    assert_eq!(simd_x86::screlu_dot_avx2(&prev, &sub1, &out_w), dot_ref);
                 }
                 assert_eq!(a_add, d_add_ref);
                 assert_eq!(a_sa, d_sa_ref);
@@ -1058,8 +1113,23 @@ mod tests {
             }
         }
 
-        // Verify parity against scalar across default_net() on real positions.
-        let net = default_net();
+        // Verify parity against scalar across a populated synthetic net on real positions.
+        let mut net = NnueNet::zeroed();
+        for (fi, row) in net.feat_weights.iter_mut().enumerate() {
+            for (j, w) in row.iter_mut().enumerate() {
+                *w = ((fi * 17 + j * 31) % 41) as i16 - 20;
+            }
+        }
+        for (j, b) in net.feat_bias.iter_mut().enumerate() {
+            *b = (j % 19) as i16 - 9;
+        }
+        for (b, bucket) in net.out_weights.iter_mut().enumerate() {
+            for (j, w) in bucket.iter_mut().enumerate() {
+                *w = ((b * 13 + j * 7) % 101) as i16 - 50;
+            }
+            net.out_bias[b] = (b as i16) * 3 - 10;
+        }
+
         for fen in [
             "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w - - 0 1",
             "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/2N5/PPPP1PPP/R1BKQBNR w - - 0 3",
@@ -1068,28 +1138,29 @@ mod tests {
             "6k1/5p2/6p1/8/3n4/8/5PPP/3R2K1 w - - 0 1",
         ] {
             let pos = Position::from_fen(fen).unwrap();
-            let acc = Accumulator::refresh(net, &pos);
+            let piece_count = pos.occupancy().count();
+            let bucket = output_bucket(piece_count);
+            let acc = Accumulator::refresh_fallback(&net, &pos);
             let (us_acc, them_acc) = match pos.side_to_move() {
                 Color::White => (&acc.white, &acc.black),
                 Color::Black => (&acc.black, &acc.white),
             };
             assert_eq!(
-                crelu_dot(us_acc, them_acc, &net.out_weights),
-                crelu_dot_scalar(us_acc, them_acc, &net.out_weights),
-                "crelu_dot mismatch on {fen}"
+                screlu_dot(us_acc, them_acc, &net.out_weights[bucket]),
+                screlu_dot_scalar(us_acc, them_acc, &net.out_weights[bucket]),
+                "screlu_dot mismatch on {fen}"
             );
             #[cfg(target_arch = "x86_64")]
             if std::arch::is_x86_feature_detected!("avx2") {
-                let fallback_acc = Accumulator::refresh_fallback(net, &pos);
-                let fallback_eval = fallback_acc.evaluate(net, pos.side_to_move());
+                let fallback_eval = acc.evaluate(&net, pos.side_to_move(), piece_count);
                 unsafe {
                     assert_eq!(
-                        simd_x86::refresh_avx2(net, &pos),
-                        fallback_acc,
+                        simd_x86::refresh_avx2(&net, &pos),
+                        acc,
                         "refresh_avx2 mismatch on {fen}"
                     );
                     assert_eq!(
-                        simd_x86::evaluate_pos_avx2(net, &pos),
+                        simd_x86::evaluate_pos_avx2(&net, &pos),
                         fallback_eval,
                         "evaluate_pos_avx2 mismatch on {fen}"
                     );

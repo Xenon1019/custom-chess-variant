@@ -19,8 +19,11 @@ Single source of truth for performance baselines.
 | **P1: Magic + FastLegality + MovePicker + NNUE (default)** | 2026-12-22 | `136,341` nodes · `19.89 ms` (**1.28× faster**) · **6.86M NPS** (**+34.4%**) | `1,211,387` nodes · `12.51 ms` (**3.46× faster**) · **96.83M NPS** | `600,000` evals · `54.43 ms` · **11.02M evals/s** (`90.7 ns/eval`, `checksum=132800000`) |
 | **P2: Lazy NNUE + SIMD + HCE (`--hce`)** | 2026-12-22 | `134,815` nodes · `26.12 ms` · **5.16M NPS** (**+2.6%**) | `1,211,387` nodes · `11.72 ms` · **103.39M NPS** | `600,000` evals · `67.01 ms` · **8.95M evals/s** (`111.7 ns/eval`, `checksum=107950000`) |
 | **P2: Lazy NNUE + SIMD + NNUE (default)** | 2026-12-22 | `136,341` nodes · `19.12 ms` · **7.13M NPS** (**+4.0%**) | `1,211,387` nodes · `11.41 ms` · **106.13M NPS** | `600,000` evals · `27.29 ms` (**2.00× faster**) · **21.98M evals/s** (`45.5 ns/eval`, `checksum=132800000`) |
+| **NNUE v2 (SCReLU 128×2→8) + HCE (`--hce`)** | 2026-12-22 | `134,815` nodes · `27.15 ms` · **4.97M NPS** | `1,211,387` nodes · `13.60 ms` · **89.07M NPS** | `600,000` evals · `77.63 ms` · **7.73M evals/s** (`129.4 ns/eval`, `checksum=107950000`) |
+| **NNUE v2 (SCReLU 128×2→8) + NNUE (default)** | 2026-12-22 | `95,186` nodes (**−30.2%**) · `15.94 ms` (**1.20× faster**) · **5.97M NPS** | `1,211,387` nodes · `13.71 ms` · **88.37M NPS** | `600,000` evals · `79.03 ms` · **7.59M evals/s** (`131.7 ns/eval`, `checksum=134000000`) |
 
-> Note: NNUE eval throughput above is measured *from scratch* (`nnue::evaluate`, whole-operation register-resident AVX2); during search it runs lazily and incrementally via `AccStack`, boosting P2 search NPS by **+38.2%** over HCE (`7.13M` vs `5.16M`). Deeper `d7` NNUE search (`885,812` nodes, 64 MB TT): `132–139 ms` (`6.39–6.71M NPS`).
+> Note: NNUE v2 eval throughput above is measured *from scratch* (`nnue::evaluate`, register-resident 8-YMM AVX2 SCReLU `768 -> 128x2 -> 8`); during search it runs lazily and incrementally via `AccStack`. Deeper `d7` NNUE v2 search (64 MB TT): `579,000` nodes (**−34.6%** vs v1's `885,812`) · **`93.42 ms`** (**1.45× faster**) · `6.20M NPS`.
+> SPRT strength vs HCE (`3+0.03`, 100 games): **`85/11/4` (90.50%, `+391.57 ± 105.31 Elo`, `LOS 100.00%`, Ptn `[0, 1, 3, 10, 36]`)**; fixed `10k` nodes (80 games): **`61/6/13` (80.00%, `+240.82 ± 97.64 Elo`, `LOS 100.00%`)**.
 
 ## Usage
 
