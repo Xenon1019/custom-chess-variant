@@ -1,7 +1,15 @@
 use crate::attacks;
 use crate::board::Position;
+use crate::nnue;
 use crate::types::{Bitboard, Color, File, Piece, Square};
 use crate::variant;
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum EvalMode {
+    #[default]
+    Nnue,
+    Hce,
+}
 
 const MAX_PHASE: i32 = 24;
 const PHASE_WEIGHTS: [i32; 6] = [0, 1, 1, 2, 4, 0];
@@ -348,8 +356,23 @@ fn eval_king_safety(
     score
 }
 
-/// Evaluates `pos` statically in centipawns from `pos.side_to_move()`'s perspective.
+/// Evaluates `pos` statically using the default NNUE evaluator (centipawns, side-to-move POV).
+#[inline]
 pub fn evaluate(pos: &Position) -> i32 {
+    nnue::evaluate(pos)
+}
+
+/// Evaluates `pos` statically using the requested evaluation mode.
+#[inline]
+pub fn evaluate_with_mode(pos: &Position, mode: EvalMode) -> i32 {
+    match mode {
+        EvalMode::Nnue => nnue::evaluate(pos),
+        EvalMode::Hce => evaluate_hce(pos),
+    }
+}
+
+/// Hand-crafted tapered MG/EG evaluation in centipawns from `pos.side_to_move()`'s perspective.
+pub fn evaluate_hce(pos: &Position) -> i32 {
     let occ = pos.occupancy();
     let mut mg = [0i32; 2];
     let mut eg = [0i32; 2];

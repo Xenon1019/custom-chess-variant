@@ -1,7 +1,8 @@
 use std::env;
 use std::process;
 
-use vanguard::bench::{run_eval_bench, run_perft_bench, run_search_bench};
+use vanguard::bench::{run_eval_bench_with_mode, run_perft_bench, run_search_bench_with_mode};
+use vanguard::EvalMode;
 
 fn main() {
     let mut mode = "all".to_string();
@@ -9,6 +10,7 @@ fn main() {
     let mut hash_mb: usize = 16;
     let mut eval_iters: u64 = 50_000;
     let mut quiet = false;
+    let mut eval_mode = EvalMode::Nnue;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -50,6 +52,8 @@ fn main() {
                 });
             }
             "--quiet" => quiet = true,
+            "--hce" => eval_mode = EvalMode::Hce,
+            "--nnue" => eval_mode = EvalMode::Nnue,
             other => {
                 eprintln!("unknown argument: {other}");
                 process::exit(2);
@@ -78,9 +82,14 @@ fn main() {
         eprintln!("warning: running in debug mode; use `cargo run --release --example bench` for accurate timings.");
     }
 
+    let eval_label = match eval_mode {
+        EvalMode::Nnue => "NNUE",
+        EvalMode::Hce => "HCE",
+    };
+
     if mode == "all" || mode == "search" {
-        let s = run_search_bench(depth, hash_mb);
-        println!("=== Search Bench (depth={depth}, hash={hash_mb}MB) ===");
+        let s = run_search_bench_with_mode(depth, hash_mb, eval_mode);
+        println!("=== Search Bench (depth={depth}, hash={hash_mb}MB, eval={eval_label}) ===");
         if !quiet {
             println!(
                 "{:<16} {:<7} {:>7} {:>10} {:>9} {:>12}",
@@ -135,8 +144,8 @@ fn main() {
     }
 
     if mode == "all" || mode == "eval" {
-        let e = run_eval_bench(eval_iters);
-        println!("\n=== Eval Bench ===");
+        let e = run_eval_bench_with_mode(eval_iters, eval_mode);
+        println!("\n=== Eval Bench ({eval_label}) ===");
         println!(
             "Eval Total: positions={} iters={} evals={} time_ms={:.2} evals_per_sec={} ns_per_eval={:.1} checksum={}",
             e.positions,

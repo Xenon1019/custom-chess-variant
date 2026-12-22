@@ -12,6 +12,12 @@ pub struct UndoInfo {
     pub prev_hash: u64,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct NullUndo {
+    pub prev_halfmove_clock: u16,
+    pub prev_hash: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position {
     pub(crate) pieces: [Bitboard; 6],
@@ -90,6 +96,16 @@ impl Position {
     #[inline]
     pub fn color_piece_occupancy(&self, color: Color, piece: Piece) -> Bitboard {
         self.colors[color.index()] & self.pieces[piece.index()]
+    }
+
+    #[inline]
+    pub fn non_pawn_piece_count(&self, color: Color) -> u32 {
+        let own = self.colors[color.index()];
+        let majors_minors = self.pieces[Piece::Knight.index()]
+            | self.pieces[Piece::Bishop.index()]
+            | self.pieces[Piece::Rook.index()]
+            | self.pieces[Piece::Queen.index()];
+        (own & majors_minors).count()
     }
 
     #[inline]
@@ -232,6 +248,34 @@ impl Position {
         }
         self.halfmove_clock = undo.prev_halfmove_clock;
 
+        let popped = self.history.pop();
+        debug_assert_eq!(popped, Some(undo.prev_hash));
+        debug_assert_eq!(self.hash, undo.prev_hash);
+        #[cfg(debug_assertions)]
+        debug_assert!(self.check_invariants());
+    }
+
+    /// Passes the turn (for null-move pruning in search).
+    pub fn make_null_move(&mut self) -> NullUndo {
+        let prev_halfmove_clock = self.halfmove_clock;
+        let prev_hash = self.hash;
+        self.history.push(prev_hash);
+        self.halfmove_clock = 0;
+        self.side_to_move = self.side_to_move.opposite();
+        self.hash ^= zobrist::side_key();
+        #[cfg(debug_assertions)]
+        debug_assert!(self.check_invariants());
+        NullUndo {
+            prev_halfmove_clock,
+            prev_hash,
+        }
+    }
+
+    /// Reverts a null move made with `make_null_move`.
+    pub fn unmake_null_move(&mut self, undo: NullUndo) {
+        self.side_to_move = self.side_to_move.opposite();
+        self.hash ^= zobrist::side_key();
+        self.halfmove_clock = undo.prev_halfmove_clock;
         let popped = self.history.pop();
         debug_assert_eq!(popped, Some(undo.prev_hash));
         debug_assert_eq!(self.hash, undo.prev_hash);

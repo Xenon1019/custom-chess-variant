@@ -6,8 +6,9 @@
 - [x] Phase 3: Evaluation & search (ID, negamax AB, Q-search, TT, killer/history, time mgmt), benchmarking (`src/bench.rs`, `examples/bench.rs`)
 - [x] Phase 4: Async UCI interface, `MoveNotation` (`UCI`/`SAN`/`Both`), `tools/uci_test.py`
 - [x] Phase 5: Hardening, self-play sanity games, final `README.md` (with GUI guide)
+- [x] Advanced pruning/search (`SEE`, aspiration windows, guarded `RFP`/`NMP`, `LMR`, Q-search SEE/delta, history gravity) & trained quantized incremental NNUE (`src/nnue.rs`, `examples/train_nnue.rs`, `assets/vanguard.nnue`, UCI `UseNNUE`)
 
 ## Future Backlog
 - Magic bitboards in `src/attacks.rs`
 - Dedicated GUI crate consuming `vanguard` lib API
-- Advanced pruning/search & NNUE evaluation (after correctness is proven)
+- Larger d4+ NNUE self-play training dataset, lazy TT-move ordering before `see()`, and king-bucketed/wider NNUE architecture

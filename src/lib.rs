@@ -5,6 +5,7 @@ pub mod eval;
 pub mod fen;
 pub mod movegen;
 pub mod moves;
+pub mod nnue;
 pub mod perft;
 pub mod san;
 pub mod search;
@@ -15,8 +16,8 @@ pub mod uci;
 pub mod variant;
 pub mod zobrist;
 
-pub use board::{Position, UndoInfo};
-pub use eval::evaluate;
+pub use board::{NullUndo, Position, UndoInfo};
+pub use eval::{evaluate, evaluate_hce, evaluate_with_mode, EvalMode};
 pub use fen::FenError;
 pub use movegen::MoveList;
 pub use moves::{parse_uci_move_syntax, Move, ParsedUciMove};

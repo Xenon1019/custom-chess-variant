@@ -2,7 +2,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use crate::board::Position;
-use crate::eval::evaluate;
+use crate::eval::{evaluate_with_mode, EvalMode};
 use crate::moves::Move;
 use crate::perft::perft;
 use crate::search::Searcher;
@@ -150,7 +150,17 @@ fn calc_nps(nodes: u64, time_us: u64) -> u64 {
 
 /// Runs deterministic fixed-depth search across `BENCH_POSITIONS`, clearing TT/history between positions.
 pub fn run_search_bench(depth: u32, hash_mb: usize) -> SearchBenchSummary {
+    run_search_bench_with_mode(depth, hash_mb, EvalMode::default())
+}
+
+/// Runs deterministic fixed-depth search across `BENCH_POSITIONS` using the requested `EvalMode`.
+pub fn run_search_bench_with_mode(
+    depth: u32,
+    hash_mb: usize,
+    mode: EvalMode,
+) -> SearchBenchSummary {
     let mut searcher = Searcher::new(hash_mb);
+    searcher.set_eval_mode(mode);
     let limits = SearchLimits {
         max_depth: Some(depth.max(1)),
         ..Default::default()
@@ -227,6 +237,11 @@ pub fn run_perft_bench_max_depth(max_depth: u32) -> PerftBenchSummary {
 
 /// Evaluates all `BENCH_POSITIONS` `iterations` times and reports throughput.
 pub fn run_eval_bench(iterations: u64) -> EvalBenchSummary {
+    run_eval_bench_with_mode(iterations, EvalMode::default())
+}
+
+/// Evaluates all `BENCH_POSITIONS` `iterations` times using the requested `EvalMode`.
+pub fn run_eval_bench_with_mode(iterations: u64, mode: EvalMode) -> EvalBenchSummary {
     let iterations = iterations.max(1);
     let positions: Vec<Position> = BENCH_POSITIONS
         .iter()
@@ -237,7 +252,7 @@ pub fn run_eval_bench(iterations: u64) -> EvalBenchSummary {
     let start = Instant::now();
     for _ in 0..iterations {
         for pos in &positions {
-            let score = black_box(evaluate(black_box(pos)));
+            let score = black_box(evaluate_with_mode(black_box(pos), mode));
             checksum = checksum.wrapping_add(score as i64);
         }
     }

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use crate::board::Position;
+use crate::eval::EvalMode;
 use crate::moves::Move;
 use crate::san::format_san;
 use crate::search::{score_to_mate_moves, SearchInfo, Searcher};
@@ -32,6 +33,7 @@ pub struct UciEngine<W: Write + Send + 'static> {
     pos: Position,
     searcher: Option<Searcher>,
     hash_mb: usize,
+    eval_mode: EvalMode,
     stop_flag: Arc<AtomicBool>,
     worker: Option<JoinHandle<Searcher>>,
     notation: MoveNotation,
@@ -41,11 +43,14 @@ pub struct UciEngine<W: Write + Send + 'static> {
 impl<W: Write + Send + 'static> UciEngine<W> {
     pub fn new(writer: W) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let searcher = Searcher::with_stop_flag(DEFAULT_HASH_MB, Arc::clone(&stop_flag));
+        let eval_mode = EvalMode::default();
+        let mut searcher = Searcher::with_stop_flag(DEFAULT_HASH_MB, Arc::clone(&stop_flag));
+        searcher.set_eval_mode(eval_mode);
         Self {
             pos: Position::startpos(),
             searcher: Some(searcher),
             hash_mb: DEFAULT_HASH_MB,
+            eval_mode,
             stop_flag,
             worker: None,
             notation: MoveNotation::default(),
@@ -82,10 +87,10 @@ impl<W: Write + Send + 'static> UciEngine<W> {
                 Ok(searcher) => self.searcher = Some(searcher),
                 Err(_) => {
                     eprintln!("search worker panicked; recreating searcher");
-                    self.searcher = Some(Searcher::with_stop_flag(
-                        self.hash_mb,
-                        Arc::clone(&self.stop_flag),
-                    ));
+                    let mut searcher =
+                        Searcher::with_stop_flag(self.hash_mb, Arc::clone(&self.stop_flag));
+                    searcher.set_eval_mode(self.eval_mode);
+                    self.searcher = Some(searcher);
                 }
             }
         }
@@ -131,6 +136,7 @@ impl<W: Write + Send + 'static> UciEngine<W> {
             "option name Clear Hash type button".to_string(),
             format!("option name UCI_Variant type combo default {VARIANT_NAME} var {VARIANT_NAME}"),
             "option name MoveNotation type combo default UCI var UCI var SAN var Both".to_string(),
+            "option name UseNNUE type check default true".to_string(),
             "uciok".to_string(),
         ];
         if let Ok(mut guard) = self.out.lock() {
@@ -204,6 +210,23 @@ impl<W: Write + Send + 'static> UciEngine<W> {
                 "san" => self.notation = MoveNotation::San,
                 "both" => self.notation = MoveNotation::Both,
                 _ => eprintln!("invalid MoveNotation value: '{value}' (expected UCI|SAN|Both)"),
+            },
+            "usennue" => match value.to_ascii_lowercase().as_str() {
+                "true" => {
+                    self.shutdown();
+                    self.eval_mode = EvalMode::Nnue;
+                    if let Some(searcher) = &mut self.searcher {
+                        searcher.set_eval_mode(EvalMode::Nnue);
+                    }
+                }
+                "false" => {
+                    self.shutdown();
+                    self.eval_mode = EvalMode::Hce;
+                    if let Some(searcher) = &mut self.searcher {
+                        searcher.set_eval_mode(EvalMode::Hce);
+                    }
+                }
+                _ => eprintln!("invalid UseNNUE value: '{value}' (expected true|false)"),
             },
             "uci_variant" => {
                 if !value.eq_ignore_ascii_case(VARIANT_NAME) {

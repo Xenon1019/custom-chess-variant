@@ -73,10 +73,15 @@ fn eval_variant_heuristics() {
     let blocked_n_diff = evaluate(&blocked_n) - evaluate(&Position::from_fen("7k/8/8/3P4/2P1P3/3P4/8/K7 w - - 0 1").unwrap());
     assert!(open_n_diff > blocked_n_diff);
 
-    // Sheltered king on back rank > exposed forward king in MG.
+    // Sheltered king on back rank > exposed forward king in MG (HCE).
     let safe_k = Position::from_fen("r2qk2r/ppp2ppp/8/8/8/8/PPP2PPP/R2QK2R w - - 0 1").unwrap();
     let exposed_k = Position::from_fen("r2qk2r/ppp2ppp/8/8/3K4/8/PPP2PPP/R2Q3R w - - 0 1").unwrap();
-    assert!(evaluate(&safe_k) > evaluate(&exposed_k));
+    assert!(
+        vanguard::evaluate_hce(&safe_k) > vanguard::evaluate_hce(&exposed_k),
+        "safe={} exposed={}",
+        vanguard::evaluate_hce(&safe_k),
+        vanguard::evaluate_hce(&exposed_k)
+    );
 }
 
 #[test]
@@ -146,7 +151,7 @@ fn tactical_puzzles_mate_stalemate_and_variant_rules() {
             ..Default::default()
         },
     );
-    assert_eq!(res.best_move.unwrap().to_uci(), "a2a8");
+    assert_eq!(res.best_move.unwrap().to_uci(), "a2a8", "res={res:?}");
     assert!(res.score >= MATE_THRESHOLD);
 
     // 2a. Stalemate-in-1 (winning in Vanguard)

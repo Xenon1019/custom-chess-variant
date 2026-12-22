@@ -50,6 +50,7 @@ Vanguard reserves `stdout` strictly for UCI output and writes all diagnostics to
   - `Clear Hash` (button)
   - `UCI_Variant` (combo, `custom-variant`)
   - `MoveNotation` (combo, default `UCI` | `SAN` | `Both`)
+  - `UseNNUE` (check, default `true`; `false` switches to `evaluate_hce`)
 
 ```text
 uci

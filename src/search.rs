@@ -1,12 +1,15 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use crate::attacks;
 use crate::board::Position;
-use crate::eval;
+use crate::eval::{self, EvalMode};
 use crate::movegen::{self, MoveList};
 use crate::moves::Move;
+use crate::nnue::{self, Accumulator, NnueNet};
 use crate::time::{SearchLimits, TimeManager};
 use crate::tt::{Bound, TranspositionTable};
+use crate::types::{Bitboard, Color, Piece, Square};
 
 pub const INF: i32 = 30_000;
 pub const MATE_SCORE: i32 = 29_000;
@@ -18,10 +21,34 @@ const MAX_CHECK_EXT_PLY: u32 = 24;
 const ABORT_CHECK_MASK: u64 = 2047;
 
 const SCORE_TT_MOVE: i32 = 1_000_000;
-const SCORE_CAPTURE_BASE: i32 = 500_000;
+const SCORE_GOOD_CAPTURE_BASE: i32 = 500_000;
 const SCORE_KILLER_1: i32 = 400_000;
 const SCORE_KILLER_2: i32 = 390_000;
+const SCORE_BAD_CAPTURE_BASE: i32 = -500_000;
 const HISTORY_MAX: i32 = 250_000;
+
+const ASPIRATION_WINDOW: i32 = 35;
+const ASPIRATION_MAX_DELTA: i32 = 1000;
+const RFP_MAX_DEPTH: u32 = 3;
+const RFP_MARGIN_PER_DEPTH: i32 = 120;
+const NMP_MIN_DEPTH: u32 = 3;
+const LMR_MIN_DEPTH: u32 = 3;
+const LMR_MIN_MOVE_INDEX: u32 = 4;
+const QSEARCH_DELTA_MARGIN: i32 = 200;
+
+fn lmr_table() -> &'static [[u32; 64]; 64] {
+    static TABLE: OnceLock<[[u32; 64]; 64]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = [[0u32; 64]; 64];
+        for (d, row) in t.iter_mut().enumerate().skip(1) {
+            for (m, cell) in row.iter_mut().enumerate().skip(1) {
+                let r = (0.75 + (d as f64).ln() * (m as f64).ln() / 2.25) as u32;
+                *cell = r.max(1);
+            }
+        }
+        t
+    })
+}
 
 /// Converts a mate/forced-loss score into full moves to mate (`> 0` winning, `< 0` losing).
 #[inline]
@@ -35,6 +62,118 @@ pub const fn score_to_mate_moves(score: i32) -> Option<i32> {
     } else {
         None
     }
+}
+
+/// Vanguard-exact Static Exchange Evaluation (SEE) in centipawns.
+/// Always uses `attacks::knight_attackers_to` to respect orthogonal 2-then-1 asymmetry and x-ray unblocking.
+pub fn see(pos: &Position, mv: Move) -> i32 {
+    if !mv.is_capture() && !mv.is_promotion() {
+        return 0;
+    }
+
+    let target = mv.to();
+    let from = mv.from();
+    let Some((us, moved_piece)) = pos.piece_at(from) else {
+        return 0;
+    };
+
+    let victim_value = if mv.is_capture() {
+        pos.piece_at(target)
+            .map(|(_, p)| eval::piece_value_mg(p))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    let mut gain = [0i32; 32];
+    let mut depth = 0usize;
+    gain[0] = victim_value;
+    let mut active_piece = moved_piece;
+    if let Some(promo) = mv.promotion_piece() {
+        gain[0] += eval::piece_value_mg(promo) - eval::piece_value_mg(Piece::Pawn);
+        active_piece = promo;
+    }
+
+    let mut occ = pos.occupancy();
+    occ.clear(from);
+    if mv.is_capture() {
+        occ.clear(target);
+    }
+
+    let mut side = us.opposite();
+
+    loop {
+        if depth + 1 >= gain.len() {
+            break;
+        }
+        let Some((atk_piece, atk_sq)) = least_valuable_attacker(pos, target, side, occ) else {
+            break;
+        };
+
+        depth += 1;
+        gain[depth] = eval::piece_value_mg(active_piece) - gain[depth - 1];
+        if (-gain[depth - 1]).max(gain[depth]) < 0 {
+            break;
+        }
+
+        occ.clear(atk_sq);
+        active_piece = atk_piece;
+        side = side.opposite();
+    }
+
+    while depth > 0 {
+        depth -= 1;
+        gain[depth] = -((-gain[depth]).max(gain[depth + 1]));
+    }
+    gain[0]
+}
+
+#[inline]
+fn least_valuable_attacker(
+    pos: &Position,
+    target: Square,
+    attacker: Color,
+    occ: Bitboard,
+) -> Option<(Piece, Square)> {
+    let atk_occ = pos.color_occupancy(attacker) & occ;
+
+    let pawns = attacks::pawn_attacks(attacker.opposite(), target)
+        & atk_occ
+        & pos.piece_occupancy(Piece::Pawn);
+    if let Some(sq) = pawns.lsb() {
+        return Some((Piece::Pawn, sq));
+    }
+
+    // Reverse knight table handles orthogonal 2-then-1 asymmetry and x-rays as `occ` shrinks.
+    let knights =
+        attacks::knight_attackers_to(target, occ) & atk_occ & pos.piece_occupancy(Piece::Knight);
+    if let Some(sq) = knights.lsb() {
+        return Some((Piece::Knight, sq));
+    }
+
+    let diag = attacks::bishop_attacks(target, occ);
+    let bishops = diag & atk_occ & pos.piece_occupancy(Piece::Bishop);
+    if let Some(sq) = bishops.lsb() {
+        return Some((Piece::Bishop, sq));
+    }
+
+    let ortho = attacks::rook_attacks(target, occ);
+    let rooks = ortho & atk_occ & pos.piece_occupancy(Piece::Rook);
+    if let Some(sq) = rooks.lsb() {
+        return Some((Piece::Rook, sq));
+    }
+
+    let queens = (diag | ortho) & atk_occ & pos.piece_occupancy(Piece::Queen);
+    if let Some(sq) = queens.lsb() {
+        return Some((Piece::Queen, sq));
+    }
+
+    let kings = attacks::king_attacks(target) & atk_occ & pos.piece_occupancy(Piece::King);
+    if let Some(sq) = kings.lsb() {
+        return Some((Piece::King, sq));
+    }
+
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,6 +209,9 @@ pub struct Searcher {
     aborted: bool,
     pv_table: [[Move; MAX_PLY]; MAX_PLY],
     pv_len: [usize; MAX_PLY],
+    eval_mode: EvalMode,
+    nnue_net: &'static NnueNet,
+    acc_stack: Box<[Accumulator; MAX_PLY + 2]>,
 }
 
 impl Searcher {
@@ -88,12 +230,28 @@ impl Searcher {
             aborted: false,
             pv_table: [[Move::NONE; MAX_PLY]; MAX_PLY],
             pv_len: [0; MAX_PLY],
+            eval_mode: EvalMode::default(),
+            nnue_net: nnue::default_net(),
+            acc_stack: Box::new([Accumulator::default(); MAX_PLY + 2]),
         }
     }
 
     #[inline]
     pub fn stop_flag(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.stop_flag)
+    }
+
+    #[inline]
+    pub fn eval_mode(&self) -> EvalMode {
+        self.eval_mode
+    }
+
+    #[inline]
+    pub fn set_eval_mode(&mut self, mode: EvalMode) {
+        if self.eval_mode != mode {
+            self.eval_mode = mode;
+            self.tt.clear();
+        }
     }
 
     pub fn clear(&mut self) {
@@ -149,6 +307,10 @@ impl Searcher {
             };
         }
 
+        if self.eval_mode == EvalMode::Nnue {
+            self.acc_stack[0] = Accumulator::refresh(self.nnue_net, &root_pos);
+        }
+
         let tm = TimeManager::new(limits, root_pos.side_to_move(), Arc::clone(&self.stop_flag));
         let max_depth = limits
             .max_depth
@@ -156,7 +318,7 @@ impl Searcher {
             .clamp(1, (MAX_PLY - 1) as u32);
 
         let mut best_move = root_moves[0];
-        let mut best_score = 0;
+        let mut best_score: i32 = 0;
         let mut completed_depth = 0u32;
         let mut best_pv = vec![best_move];
 
@@ -178,7 +340,39 @@ impl Searcher {
                 break;
             }
 
-            let score = self.negamax(&mut root_pos, depth, 0, -INF, INF, true, &tm);
+            let score = if depth >= 4 && best_score.abs() < MATE_THRESHOLD {
+                let mut delta = ASPIRATION_WINDOW;
+                let mut alpha = (best_score - delta).max(-INF);
+                let mut beta = (best_score + delta).min(INF);
+                loop {
+                    let s = self.negamax(&mut root_pos, depth, 0, alpha, beta, true, true, &tm);
+                    if self.aborted {
+                        break s;
+                    }
+                    if s <= alpha {
+                        delta *= 2;
+                        if delta > ASPIRATION_MAX_DELTA {
+                            alpha = -INF;
+                            beta = INF;
+                        } else {
+                            alpha = (best_score - delta).max(-INF);
+                        }
+                    } else if s >= beta {
+                        delta *= 2;
+                        if delta > ASPIRATION_MAX_DELTA {
+                            alpha = -INF;
+                            beta = INF;
+                        } else {
+                            beta = (best_score + delta).min(INF);
+                        }
+                    } else {
+                        break s;
+                    }
+                }
+            } else {
+                self.negamax(&mut root_pos, depth, 0, -INF, INF, true, true, &tm)
+            };
+
             if self.aborted {
                 break;
             }
@@ -216,10 +410,6 @@ impl Searcher {
             {
                 break;
             }
-
-            if self.aborted {
-                break;
-            }
         }
 
         SearchResult {
@@ -233,6 +423,36 @@ impl Searcher {
         }
     }
 
+    #[inline]
+    fn eval_node(&self, pos: &Position, ply: usize) -> i32 {
+        let raw = match self.eval_mode {
+            EvalMode::Nnue => self.acc_stack[ply].evaluate(self.nnue_net, pos.side_to_move()),
+            EvalMode::Hce => eval::evaluate_hce(pos),
+        };
+        raw.clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1)
+    }
+
+    #[inline]
+    fn push_acc_after_make(
+        &mut self,
+        ply: usize,
+        us: Color,
+        moved_piece: Piece,
+        mv: Move,
+        captured: Option<Piece>,
+    ) {
+        if self.eval_mode == EvalMode::Nnue {
+            self.acc_stack[ply + 1] = Accumulator::apply_move(
+                self.nnue_net,
+                &self.acc_stack[ply],
+                us,
+                moved_piece,
+                mv,
+                captured,
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn negamax(
         &mut self,
@@ -242,6 +462,7 @@ impl Searcher {
         mut alpha: i32,
         beta: i32,
         is_pv: bool,
+        allow_null: bool,
         tm: &TimeManager,
     ) -> i32 {
         let ply_idx = ply as usize;
@@ -258,7 +479,7 @@ impl Searcher {
         }
 
         if ply_idx >= MAX_PLY - 1 {
-            return eval::evaluate(pos);
+            return self.eval_node(pos, ply_idx);
         }
 
         let us = pos.side_to_move();
@@ -299,6 +520,44 @@ impl Searcher {
             }
         }
 
+        // Guarded RFP & NMP: disable in low-material endgames for stalemate-as-loss/zugzwang safety.
+        let can_prune =
+            !is_pv && !in_check && beta.abs() < MATE_THRESHOLD && pos.non_pawn_piece_count(us) >= 2;
+        if can_prune {
+            let static_eval = self.eval_node(pos, ply_idx);
+
+            if depth <= RFP_MAX_DEPTH && static_eval - RFP_MARGIN_PER_DEPTH * depth as i32 >= beta {
+                return static_eval;
+            }
+
+            if allow_null && depth >= NMP_MIN_DEPTH && static_eval >= beta {
+                let reduction = 2 + u32::from(depth >= 6);
+                let next_depth = depth.saturating_sub(1 + reduction);
+                let null_undo = pos.make_null_move();
+                if self.eval_mode == EvalMode::Nnue {
+                    self.acc_stack[ply_idx + 1] = self.acc_stack[ply_idx];
+                }
+                let score = -self.negamax(
+                    pos,
+                    next_depth,
+                    ply + 1,
+                    -beta,
+                    -beta + 1,
+                    false,
+                    false,
+                    tm,
+                );
+                pos.unmake_null_move(null_undo);
+
+                if self.aborted {
+                    return 0;
+                }
+                if score >= beta {
+                    return if score >= MATE_THRESHOLD { beta } else { score };
+                }
+            }
+        }
+
         let mut pseudo = MoveList::new();
         movegen::generate_pseudo_legal_moves(pos, &mut pseudo);
 
@@ -313,22 +572,76 @@ impl Searcher {
         let mut best_move = Move::NONE;
         let mut best_score = -INF;
         let mut legal_count = 0u32;
+        let mut quiet_tried = [Move::NONE; movegen::MAX_MOVES];
+        let mut quiet_count = 0usize;
+        let lmr = lmr_table();
 
         for i in 0..count {
             let mv = pick_best_move(moves, &mut scores, i, count);
+            let moved_piece = pos.piece_at(mv.from()).map(|(_, p)| p);
+
             let undo = pos.make_move(mv);
             if pos.is_in_check(us) {
                 pos.unmake_move(mv, undo);
                 continue;
             }
+            if let Some(mp) = moved_piece {
+                self.push_acc_after_make(ply_idx, us, mp, mv, undo.captured);
+            }
+            #[cfg(debug_assertions)]
+            if self.eval_mode == EvalMode::Nnue {
+                debug_assert_eq!(
+                    self.acc_stack[ply_idx + 1],
+                    Accumulator::refresh(self.nnue_net, pos)
+                );
+            }
             legal_count += 1;
 
+            let is_quiet = !mv.is_capture() && !mv.is_promotion();
+            let gives_check = pos.is_in_check(us.opposite());
+
             let score = if legal_count == 1 {
-                -self.negamax(pos, depth - 1, ply + 1, -beta, -alpha, is_pv, tm)
+                -self.negamax(pos, depth - 1, ply + 1, -beta, -alpha, is_pv, true, tm)
             } else {
-                let mut s = -self.negamax(pos, depth - 1, ply + 1, -alpha - 1, -alpha, false, tm);
-                if !self.aborted && s > alpha && s < beta {
-                    s = -self.negamax(pos, depth - 1, ply + 1, -beta, -alpha, true, tm);
+                let mut reduction = 0u32;
+                if !is_pv
+                    && depth >= LMR_MIN_DEPTH
+                    && legal_count >= LMR_MIN_MOVE_INDEX
+                    && !in_check
+                    && !gives_check
+                    && is_quiet
+                    && mv != self.killers[ply_idx][0]
+                    && mv != self.killers[ply_idx][1]
+                {
+                    let d_idx = (depth as usize).min(63);
+                    let m_idx = (legal_count as usize).min(63);
+                    reduction = lmr[d_idx][m_idx].min(depth.saturating_sub(2));
+                }
+
+                let mut s = -self.negamax(
+                    pos,
+                    depth - 1 - reduction,
+                    ply + 1,
+                    -alpha - 1,
+                    -alpha,
+                    false,
+                    true,
+                    tm,
+                );
+                if !self.aborted && reduction > 0 && s > alpha {
+                    s = -self.negamax(
+                        pos,
+                        depth - 1,
+                        ply + 1,
+                        -alpha - 1,
+                        -alpha,
+                        false,
+                        true,
+                        tm,
+                    );
+                }
+                if !self.aborted && is_pv && s > alpha && s < beta {
+                    s = -self.negamax(pos, depth - 1, ply + 1, -beta, -alpha, true, true, tm);
                 }
                 s
             };
@@ -348,13 +661,23 @@ impl Searcher {
                     self.update_pv(ply_idx, mv);
 
                     if alpha >= beta {
-                        if !mv.is_capture() && !mv.is_promotion() {
+                        if is_quiet {
                             self.record_killer(ply_idx, mv);
-                            self.record_history(us.index(), mv, depth);
+                            self.update_history_gravity(
+                                us.index(),
+                                mv,
+                                &quiet_tried[..quiet_count],
+                                depth,
+                            );
                         }
                         break;
                     }
                 }
+            }
+
+            if is_quiet {
+                quiet_tried[quiet_count] = mv;
+                quiet_count += 1;
             }
         }
 
@@ -396,7 +719,7 @@ impl Searcher {
         }
 
         if ply_idx >= MAX_PLY - 1 {
-            return eval::evaluate(pos);
+            return self.eval_node(pos, ply_idx);
         }
 
         if pos.repetition_count() >= 2 {
@@ -415,6 +738,7 @@ impl Searcher {
         let mut pseudo = MoveList::new();
         movegen::generate_pseudo_legal_moves(pos, &mut pseudo);
         let count = pseudo.len();
+        let mut stand_pat = 0i32;
 
         if !in_check {
             // Confirm at least one legal move exists before standing pat (stalemate is a loss!).
@@ -432,7 +756,7 @@ impl Searcher {
                 return -MATE_SCORE + ply as i32;
             }
 
-            let stand_pat = eval::evaluate(pos);
+            stand_pat = self.eval_node(pos, ply_idx);
             if stand_pat >= beta {
                 return stand_pat;
             }
@@ -458,10 +782,38 @@ impl Searcher {
         let mut legal_count = 0u32;
         for i in 0..search_count {
             let mv = pick_best_move(moves, &mut scores, i, search_count);
+
+            if !in_check && !mv.is_promotion() {
+                if mv.is_capture() {
+                    let victim_val = pos
+                        .piece_at(mv.to())
+                        .map(|(_, p)| eval::piece_value_mg(p))
+                        .unwrap_or(0);
+                    if stand_pat + victim_val + QSEARCH_DELTA_MARGIN < alpha {
+                        continue;
+                    }
+                }
+                if see(pos, mv) < 0 {
+                    continue;
+                }
+            }
+
+            let moved_piece = pos.piece_at(mv.from()).map(|(_, p)| p);
+
             let undo = pos.make_move(mv);
             if pos.is_in_check(us) {
                 pos.unmake_move(mv, undo);
                 continue;
+            }
+            if let Some(mp) = moved_piece {
+                self.push_acc_after_make(ply_idx, us, mp, mv, undo.captured);
+            }
+            #[cfg(debug_assertions)]
+            if self.eval_mode == EvalMode::Nnue {
+                debug_assert_eq!(
+                    self.acc_stack[ply_idx + 1],
+                    Accumulator::refresh(self.nnue_net, pos)
+                );
             }
             legal_count += 1;
 
@@ -493,7 +845,12 @@ impl Searcher {
             return SCORE_TT_MOVE;
         }
         if mv.is_capture() || mv.is_promotion() {
-            return SCORE_CAPTURE_BASE + score_tactical_move(pos, mv);
+            let tac = score_tactical_move(pos, mv);
+            return if mv.is_promotion() || see(pos, mv) >= 0 {
+                SCORE_GOOD_CAPTURE_BASE + tac
+            } else {
+                SCORE_BAD_CAPTURE_BASE + tac
+            };
         }
         if mv == self.killers[ply][0] {
             return SCORE_KILLER_1;
@@ -502,7 +859,7 @@ impl Searcher {
             return SCORE_KILLER_2;
         }
         let us = pos.side_to_move().index();
-        self.history[us][mv.from().index()][mv.to().index()].min(HISTORY_MAX)
+        self.history[us][mv.from().index()][mv.to().index()].clamp(-HISTORY_MAX, HISTORY_MAX)
     }
 
     #[inline]
@@ -514,10 +871,18 @@ impl Searcher {
     }
 
     #[inline]
-    fn record_history(&mut self, color: usize, mv: Move, depth: u32) {
+    fn update_history_gravity(&mut self, color: usize, best_mv: Move, tried: &[Move], depth: u32) {
         let bonus = (depth * depth) as i32;
-        let entry = &mut self.history[color][mv.from().index()][mv.to().index()];
-        *entry = (*entry + bonus).min(HISTORY_MAX);
+        apply_history_delta(
+            &mut self.history[color][best_mv.from().index()][best_mv.to().index()],
+            bonus,
+        );
+        for &mv in tried {
+            apply_history_delta(
+                &mut self.history[color][mv.from().index()][mv.to().index()],
+                -bonus,
+            );
+        }
     }
 
     #[inline]
@@ -529,6 +894,13 @@ impl Searcher {
         }
         self.pv_len[ply] = child_len + 1;
     }
+}
+
+#[inline]
+fn apply_history_delta(entry: &mut i32, bonus: i32) {
+    let clamped = bonus.clamp(-HISTORY_MAX, HISTORY_MAX);
+    let decay = (*entry as i64 * clamped.abs() as i64) / HISTORY_MAX as i64;
+    *entry = (*entry + clamped - decay as i32).clamp(-HISTORY_MAX, HISTORY_MAX);
 }
 
 #[inline]
