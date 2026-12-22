@@ -54,9 +54,6 @@ Design specification for the cross-platform Vanguard GUI. Canonical variant rule
 - Visual Board Editor
 - `MultiPV` engine support (until added to core `vanguard`)
 - Nested variation trees
-- Premoves
-- Captured pieces / material difference bar
-- Pass-and-Play auto-flip toggle
 - Native PC bridge / Tauri v2 wrapper
 
 ## Toolchain Prerequisites

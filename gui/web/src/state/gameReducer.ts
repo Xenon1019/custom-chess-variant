@@ -41,6 +41,7 @@ export type GameAction =
   | { type: 'SET_NOTATION'; notation: NotationMode }
   | { type: 'TOGGLE_SOUND' }
   | { type: 'SET_SOUND_MUTED'; muted: boolean }
+  | { type: 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY' }
   | { type: 'UPDATE_ENGINE_CONFIG'; patch: Partial<EngineConfig> }
   | { type: 'UPDATE_TIME_CONTROL'; timeControl: TimeControlConfig }
   | { type: 'TOGGLE_ANALYSIS' }
@@ -100,6 +101,7 @@ export function createInitialGameState(
     flipped: false,
     themeId: initialSettings?.themeId ?? 'slate',
     soundMuted: initialSettings?.soundMuted ?? false,
+    autoFlipPassAndPlay: initialSettings?.autoFlipPassAndPlay ?? false,
     analysisRunning: false,
     terminationOverride: null,
     restoredClockTimes: null,
@@ -115,6 +117,10 @@ function sideToMoveAtPly(startFen: string, ply: number): ColorCode {
     return startSide;
   }
   return startSide === 'w' ? 'b' : 'w';
+}
+
+function flippedForPassAndPlay(startFen: string, ply: number): boolean {
+  return sideToMoveAtPly(startFen, ply) === 'b';
 }
 
 /** Compute the target ply for an Undo action (double-ply when it is the human's turn in play_ai). */
@@ -156,6 +162,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         ...state,
         moves: nextMoves,
         viewPly: nextMoves.length,
+        flipped:
+          state.mode === 'pass_and_play' && state.autoFlipPassAndPlay
+            ? flippedForPassAndPlay(state.startFen, nextMoves.length)
+            : state.flipped,
         terminationOverride: null,
       };
     }
@@ -200,6 +210,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         ...state,
         moves: nextMoves,
         viewPly: nextMoves.length,
+        flipped:
+          state.mode === 'pass_and_play' && state.autoFlipPassAndPlay
+            ? flippedForPassAndPlay(state.startFen, nextMoves.length)
+            : state.flipped,
         terminationOverride: null,
       };
     }
@@ -230,7 +244,12 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         humanColor: nextHumanColor,
         engineConfig: nextEngineConfig,
         timeControl: nextTimeControl,
-        flipped: nextMode === 'play_ai' ? nextHumanColor === 'b' : false,
+        flipped:
+          nextMode === 'play_ai'
+            ? nextHumanColor === 'b'
+            : nextMode === 'pass_and_play' && state.autoFlipPassAndPlay
+              ? flippedForPassAndPlay(nextStartFen, 0)
+              : false,
         analysisRunning: nextMode === 'analysis',
         terminationOverride: null,
         restoredClockTimes: null,
@@ -245,6 +264,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return {
         ...state,
         mode: action.mode,
+        flipped:
+          action.mode === 'pass_and_play' && state.autoFlipPassAndPlay
+            ? flippedForPassAndPlay(state.startFen, state.viewPly)
+            : state.flipped,
         analysisRunning: action.mode === 'analysis',
       };
     }
@@ -256,6 +279,10 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         startFen: action.startFen,
         moves: nextMoves,
         viewPly: nextMoves.length,
+        flipped:
+          state.mode === 'pass_and_play' && state.autoFlipPassAndPlay
+            ? flippedForPassAndPlay(action.startFen, nextMoves.length)
+            : state.flipped,
         terminationOverride: null,
         restoredClockTimes: null,
         gameSessionId: state.gameSessionId + 1,
@@ -302,6 +329,18 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return state.soundMuted === action.muted
         ? state
         : { ...state, soundMuted: action.muted };
+
+    case 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY': {
+      const nextAutoFlip = !state.autoFlipPassAndPlay;
+      return {
+        ...state,
+        autoFlipPassAndPlay: nextAutoFlip,
+        flipped:
+          nextAutoFlip && state.mode === 'pass_and_play'
+            ? flippedForPassAndPlay(state.startFen, state.viewPly)
+            : state.flipped,
+      };
+    }
 
     case 'HYDRATE_GAME': {
       const clampedViewPly = Math.max(0, Math.min(action.moves.length, action.viewPly));

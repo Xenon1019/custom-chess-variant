@@ -9,6 +9,7 @@ export interface BoardTheme {
   coordOnDark: string;
   lastMove: string;
   selected: string;
+  premove: string;
 }
 
 export const BOARD_THEMES: Record<BoardThemeId, BoardTheme> = {
@@ -21,6 +22,7 @@ export const BOARD_THEMES: Record<BoardThemeId, BoardTheme> = {
     coordOnDark: '#edf2f7',
     lastMove: 'rgba(246, 213, 92, 0.42)',
     selected: 'rgba(79, 143, 91, 0.50)',
+    premove: 'rgba(195, 68, 68, 0.44)',
   },
   walnut: {
     id: 'walnut',
@@ -31,6 +33,7 @@ export const BOARD_THEMES: Record<BoardThemeId, BoardTheme> = {
     coordOnDark: '#f8efe0',
     lastMove: 'rgba(245, 205, 65, 0.45)',
     selected: 'rgba(92, 158, 92, 0.50)',
+    premove: 'rgba(195, 68, 68, 0.44)',
   },
   forest: {
     id: 'forest',
@@ -41,6 +44,7 @@ export const BOARD_THEMES: Record<BoardThemeId, BoardTheme> = {
     coordOnDark: '#f7f7e6',
     lastMove: 'rgba(246, 246, 105, 0.50)',
     selected: 'rgba(45, 130, 181, 0.45)',
+    premove: 'rgba(210, 74, 74, 0.46)',
   },
   classic: {
     id: 'classic',
@@ -51,6 +55,7 @@ export const BOARD_THEMES: Record<BoardThemeId, BoardTheme> = {
     coordOnDark: '#fbf0de',
     lastMove: 'rgba(205, 210, 106, 0.52)',
     selected: 'rgba(20, 85, 30, 0.48)',
+    premove: 'rgba(195, 68, 68, 0.44)',
   },
 };
 

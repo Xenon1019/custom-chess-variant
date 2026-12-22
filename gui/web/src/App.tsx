@@ -19,6 +19,8 @@ import { RulesModal } from './components/RulesModal';
 import { useChessClock } from './hooks/useChessClock';
 import { useEngineController } from './hooks/useEngineController';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
+import { usePwaUpdate } from './hooks/usePwaUpdate';
+import { computeMaterialDisplay } from './state/material';
 import {
   computeUndoTargetPly,
   createInitialGameState,
@@ -71,6 +73,8 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   const [rulesOpen, setRulesOpen] = useState(false);
   const [newGameOpen, setNewGameOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('moves');
+  const [premove, setPremove] = useState<{ from: number; to: number } | null>(null);
+  const pwaUpdate = usePwaUpdate();
 
   const [state, dispatch] = useReducer(gameReducer, undefined, () =>
     createInitialGameState('', loadPersistedSettings()),
@@ -265,6 +269,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       themeId: state.themeId,
       notation: state.notation,
       soundMuted: state.soundMuted,
+      autoFlipPassAndPlay: state.autoFlipPassAndPlay,
       engineConfig: state.engineConfig,
       timeControl: state.timeControl,
       sideChoice: state.sideChoice,
@@ -274,6 +279,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     state.themeId,
     state.notation,
     state.soundMuted,
+    state.autoFlipPassAndPlay,
     state.engineConfig,
     state.timeControl,
     state.sideChoice,
@@ -506,6 +512,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       clockHistoryRef.current[targetPly] = { ...restored };
       restoreClockTimes(restored);
     }
+    setPremove(null);
     dispatch({ type: 'UNDO' });
     setActionError(null);
   }, [hasTimeControl, state, resolveRestoredClock, restoreClockTimes]);
@@ -515,6 +522,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       return;
     }
     cancelSearchRef.current();
+    setPremove(null);
     const loser =
       state.mode === 'play_ai' ? state.humanColor : liveSnapshot.sideToMove;
     playSfx('game_over', soundMutedRef.current);
@@ -530,6 +538,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     }) => {
       const adapter = adapterRef.current;
       cancelSearchRef.current();
+      setPremove(null);
       adapter?.clearHash();
       const resolvedHumanColor = resolveSideChoice(config.sideChoice);
       const startFen = adapter ? adapter.startposFen() : state.startFen;
@@ -554,6 +563,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   const handleLoadPosition = useCallback(
     (newStartFen: string, uciMoves: string[]) => {
       cancelSearchRef.current();
+      setPremove(null);
       adapterRef.current?.clearHash();
       dispatch({ type: 'LOAD_POSITION', startFen: newStartFen, uciMoves });
       setActionError(null);
@@ -563,6 +573,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
 
   const handleSetMode = useCallback((nextMode: GameMode) => {
     cancelSearchRef.current();
+    setPremove(null);
     dispatch({ type: 'SET_MODE', mode: nextMode });
     setActionError(null);
   }, []);
@@ -603,6 +614,55 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     }
     return true;
   }, [adapterReady, viewSnapshot, state.viewPly, state.moves.length, state.terminationOverride, state.mode, state.humanColor]);
+
+  const premoveColor: ColorCode | null =
+    adapterReady &&
+    state.mode === 'play_ai' &&
+    !isLiveTerminal &&
+    state.viewPly === state.moves.length &&
+    viewSnapshot?.status.kind === 'ongoing' &&
+    viewSnapshot.sideToMove !== state.humanColor
+      ? state.humanColor
+      : null;
+
+  // Validate and execute (or clear) queued premoves exclusively via vanguard-wasm legalMoves.
+  useEffect(() => {
+    if (!premove) {
+      return;
+    }
+    if (
+      state.mode !== 'play_ai' ||
+      isLiveTerminal ||
+      !liveSnapshot ||
+      state.viewPly !== state.moves.length
+    ) {
+      setPremove(null);
+      return;
+    }
+    if (liveSnapshot.sideToMove === state.humanColor) {
+      const matched = liveSnapshot.legalMoves.find(
+        (m) => m.from === premove.from && m.to === premove.to,
+      );
+      setPremove(null);
+      if (matched) {
+        handleHumanMove(matched.uci);
+      }
+    }
+  }, [
+    premove,
+    state.mode,
+    state.viewPly,
+    state.moves.length,
+    state.humanColor,
+    isLiveTerminal,
+    liveSnapshot,
+    handleHumanMove,
+  ]);
+
+  const material = useMemo(
+    () => computeMaterialDisplay(viewSnapshot?.board ?? []),
+    [viewSnapshot],
+  );
 
   const topColor: ColorCode = state.flipped ? 'w' : 'b';
   const bottomColor: ColorCode = state.flipped ? 'b' : 'w';
@@ -790,6 +850,8 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                 }
                 clockMs={clockMsFor(topColor)}
                 lowTime={isTimed && !isLiveTerminal && (clockMsFor(topColor) ?? Infinity) < 10_000}
+                capturedPieces={material[topColor].captured}
+                materialAdvantage={material[topColor].advantage}
               />
             </div>
 
@@ -841,6 +903,9 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                     lastMove={lastMove}
                     bestMoveArrow={isAnalysisMode ? engine.bestMoveArrow : null}
                     interactive={boardInteractive}
+                    premoveColor={premoveColor}
+                    premove={premove}
+                    onSetPremove={setPremove}
                     onMove={handleHumanMove}
                   />
                 )}
@@ -861,6 +926,8 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                 }
                 clockMs={clockMsFor(bottomColor)}
                 lowTime={isTimed && !isLiveTerminal && (clockMsFor(bottomColor) ?? Infinity) < 10_000}
+                capturedPieces={material[bottomColor].captured}
+                materialAdvantage={material[bottomColor].advantage}
               />
             </div>
           </div>
@@ -954,6 +1021,40 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         {/* Right Column (Desktop full stack / Mobile tabbed panel) */}
         <aside className="flex flex-col gap-3 px-2.5 sm:px-0">
           <GameStatusBanner outcome={displayedOutcome} />
+
+          {pwaUpdate.updateAvailable && (
+            <div
+              role="note"
+              aria-label="App update available"
+              className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--accent)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <span>New version of Vanguard is available.</span>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={pwaUpdate.applyUpdate}
+                  className="min-h-[44px] rounded px-3 text-xs font-semibold text-white transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[32px]"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  Reload
+                </button>
+                <button
+                  type="button"
+                  aria-label="Dismiss update notice"
+                  onClick={pwaUpdate.dismissUpdate}
+                  className="min-h-[44px] min-w-[44px] rounded text-sm leading-none transition-colors hover:brightness-125 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[32px] lg:min-w-[32px]"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  &times;
+                </button>
+              </div>
+            </div>
+          )}
 
           {recoveryNotice && (
             <div
@@ -1135,9 +1236,13 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               mode={state.mode}
               themeId={state.themeId}
               soundMuted={state.soundMuted}
+              autoFlipPassAndPlay={state.autoFlipPassAndPlay}
               engineConfig={state.engineConfig}
               onChangeTheme={(themeId) => dispatch({ type: 'SET_THEME', themeId })}
               onToggleSound={() => dispatch({ type: 'TOGGLE_SOUND' })}
+              onToggleAutoFlipPassAndPlay={() =>
+                dispatch({ type: 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY' })
+              }
               onUpdateEngineConfig={(patch) =>
                 dispatch({ type: 'UPDATE_ENGINE_CONFIG', patch })
               }

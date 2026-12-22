@@ -50,6 +50,7 @@ export interface GameState {
   flipped: boolean;
   themeId: BoardThemeId;
   soundMuted: boolean;
+  autoFlipPassAndPlay: boolean;
   analysisRunning: boolean;
   terminationOverride: TerminationOverride;
   restoredClockTimes: ClockTimes | null;

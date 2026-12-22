@@ -641,4 +641,212 @@ describe('App (Phase G3)', () => {
     expect(screen.getByLabelText(/White clock/i)).toHaveTextContent('3:00');
     expect(screen.getByLabelText(/Black clock/i)).toHaveTextContent('3:00');
   });
+
+  it('displays net material advantage and captured piece icons in PlayerBar', async () => {
+    const imbalancedFen = '4k3/8/8/8/8/8/8/3KQ3 w - - 0 1';
+    const { adapter } = createMockAdapter({
+      inspectPosition: (fen, moves) => {
+        const snap = makeSnapshot(fen, moves);
+        if (fen === imbalancedFen) {
+          const board: PositionSnapshot['board'] = Array(64).fill(null);
+          board[3] = { color: 'w', piece: 'k' };
+          board[4] = { color: 'w', piece: 'q' };
+          board[60] = { color: 'b', piece: 'k' };
+          snap.board = board;
+        }
+        return snap;
+      },
+    });
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('Load FEN input')).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText('Load FEN input'), {
+      target: { value: imbalancedFen },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Load' }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('+9 material')).toHaveTextContent('+9');
+    });
+  });
+
+  it('toggles Auto-Flip Board in Pass & Play mode and flips after each move', async () => {
+    const { adapter } = createMockAdapter();
+    const { container } = render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pass & Play' }));
+    const autoFlipBtn = screen.getByRole('button', { name: 'Off' });
+    expect(autoFlipBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(autoFlipBtn);
+    expect(autoFlipBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(autoFlipBtn).toHaveTextContent('On');
+
+    // Starts White at bottom (a8 top-left).
+    expect(container.querySelectorAll('[data-square]')[0].getAttribute('data-square')).toBe('a8');
+
+    // White plays d2d3 -> Black to move -> board auto-flips (h1 top-left).
+    fireEvent.pointerDown(container.querySelector('[data-square="d2"]')!, { button: 0, pointerId: 1 });
+    fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, { button: 0, pointerId: 2 });
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-square]')[0].getAttribute('data-square')).toBe('h1');
+    });
+  });
+
+  it('auto-executes legal premove on engine reply and silently cancels illegal premove', async () => {
+    let resolveSearch: ((res: SearchResult | null) => void) | null = null;
+    const startSearch = vi.fn(
+      () =>
+        new Promise<SearchResult | null>((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+
+    const { adapter } = createMockAdapter({
+      startSearch,
+      inspectPosition: (fen, moves) => {
+        const snap = makeSnapshot(fen, moves);
+        // After 1.d3 d6, allow White's premoved d3d4.
+        if (moves.length === 2 && moves[0] === 'd2d3' && moves[1] === 'd7d6') {
+          snap.legalMoves = [
+            {
+              uci: 'd3d4',
+              san: 'd4',
+              from: 19,
+              to: 27,
+              isCapture: false,
+              isPromo: false,
+              promoPiece: null,
+            },
+          ];
+          snap.board[11] = null;
+          snap.board[19] = { color: 'w', piece: 'p' };
+        }
+        if (moves.length === 1 && moves[0] === 'd2d3') {
+          snap.board[11] = null;
+          snap.board[19] = { color: 'w', piece: 'p' };
+        }
+        return snap;
+      },
+    });
+
+    const { container } = render(<App adapter={adapter} />);
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    // Human plays d2d3 -> Vanguard begins thinking.
+    fireEvent.pointerDown(container.querySelector('[data-square="d2"]')!, { button: 0, pointerId: 1 });
+    fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, { button: 0, pointerId: 2 });
+
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalledTimes(1);
+    });
+
+    // Queue premove d3->d4 while Vanguard thinks.
+    const grid = screen.getByRole('grid', { name: 'Vanguard chessboard' });
+    fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, { button: 0, pointerId: 3 });
+    fireEvent.pointerUp(grid, { pointerId: 3 });
+    fireEvent.pointerDown(container.querySelector('[data-square="d4"]')!, { button: 0, pointerId: 4 });
+    expect(container.querySelector('[data-premove="d3"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-premove="d4"]')).toBeInTheDocument();
+
+    // Vanguard replies d7d6 -> premove d3d4 auto-executes!
+    await act(async () => {
+      resolveSearch!({
+        bestMoveUci: 'd7d6',
+        bestMoveSan: 'd6',
+        scoreCp: 10,
+        mateMoves: null,
+        depth: 4,
+        seldepth: 6,
+        nodes: 500,
+        timeMs: 20,
+        pvUci: ['d7d6'],
+        pvSan: ['d6'],
+      });
+      await Promise.resolve();
+    });
+
+    const moveHistory = screen.getByLabelText('Move history');
+    await waitFor(() => {
+      expect(within(moveHistory).getByRole('button', { name: 'd3' })).toBeInTheDocument();
+      expect(within(moveHistory).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+      expect(within(moveHistory).getByRole('button', { name: 'd4' })).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-premove]')).not.toBeInTheDocument();
+  });
+
+  it('silently cancels an illegal premove when engine reply invalidates it', async () => {
+    let resolveSearch: ((res: SearchResult | null) => void) | null = null;
+    const startSearch = vi.fn(
+      () =>
+        new Promise<SearchResult | null>((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+
+    const { adapter } = createMockAdapter({
+      startSearch,
+      inspectPosition: (fen, moves) => {
+        const snap = makeSnapshot(fen, moves);
+        if (moves.length >= 1 && moves[0] === 'd2d3') {
+          snap.board[11] = null;
+          snap.board[19] = { color: 'w', piece: 'p' };
+        }
+        return snap;
+      },
+    });
+
+    const { container } = render(<App adapter={adapter} />);
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    fireEvent.pointerDown(container.querySelector('[data-square="d2"]')!, { button: 0, pointerId: 1 });
+    fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, { button: 0, pointerId: 2 });
+
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalledTimes(1);
+    });
+
+    // Queue illegal premove d3->d5 while Vanguard thinks (d3->d5 is not in legalMoves).
+    const grid = screen.getByRole('grid', { name: 'Vanguard chessboard' });
+    fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, { button: 0, pointerId: 3 });
+    fireEvent.pointerUp(grid, { pointerId: 3 });
+    fireEvent.pointerDown(container.querySelector('[data-square="d5"]')!, { button: 0, pointerId: 4 });
+    expect(container.querySelector('[data-premove="d3"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-premove="d5"]')).toBeInTheDocument();
+
+    await act(async () => {
+      resolveSearch!({
+        bestMoveUci: 'd7d6',
+        bestMoveSan: 'd6',
+        scoreCp: 10,
+        mateMoves: null,
+        depth: 4,
+        seldepth: 6,
+        nodes: 500,
+        timeMs: 20,
+        pvUci: ['d7d6'],
+        pvSan: ['d6'],
+      });
+      await Promise.resolve();
+    });
+
+    const moveHistory = screen.getByLabelText('Move history');
+    await waitFor(() => {
+      expect(within(moveHistory).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+    });
+    expect(container.querySelector('[data-premove]')).not.toBeInTheDocument();
+    expect(within(moveHistory).queryByRole('button', { name: /d5/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

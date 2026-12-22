@@ -4,7 +4,7 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   PointerEvent as ReactPointerEvent,
 } from 'react';
-import type { LegalMoveDto, PieceDto, PositionSnapshot } from '../../engine';
+import type { ColorCode, LegalMoveDto, PieceDto, PositionSnapshot } from '../../engine';
 import { BOARD_THEMES, type BoardThemeId } from '../../theme/boardThemes';
 import { BestMoveArrow } from './BestMoveArrow';
 import { PieceIcon } from './Pieces';
@@ -41,6 +41,9 @@ export interface BoardProps {
   lastMove: { from: number; to: number } | null;
   bestMoveArrow?: { from: number; to: number } | null;
   interactive?: boolean;
+  premoveColor?: ColorCode | null;
+  premove?: { from: number; to: number } | null;
+  onSetPremove?: (move: { from: number; to: number } | null) => void;
   onMove: (uci: string) => void;
 }
 
@@ -64,8 +67,12 @@ export function Board({
   lastMove,
   bestMoveArrow = null,
   interactive = true,
+  premoveColor = null,
+  premove = null,
+  onSetPremove,
   onMove,
 }: BoardProps) {
+  const canPremove = !interactive && premoveColor !== null && Boolean(onSetPremove);
   const theme = BOARD_THEMES[themeId];
   const boardRef = useRef<HTMLDivElement | null>(null);
   const squareBtnRefs = useRef<Array<HTMLButtonElement | null>>(Array(64).fill(null));
@@ -87,11 +94,11 @@ export function Board({
     }
   }, [ply]);
 
-  // Clear selection whenever the position changes (new move, undo, history jump, or new game).
+  // Clear selection whenever the position or interaction mode changes.
   useEffect(() => {
     setSelectedSq(null);
     setDrag(null);
-  }, [snapshot.fen, ply]);
+  }, [snapshot.fen, ply, canPremove]);
 
   const legalByOrigin = useMemo(() => {
     const map = new Map<number, LegalMoveDto[]>();
@@ -109,14 +116,15 @@ export function Board({
   const activeOrigin = drag?.active ? drag.fromSq : selectedSq;
   const targetsForSelected = useMemo(() => {
     const map = new Map<number, LegalMoveDto>();
-    if (activeOrigin === null) {
+    // Never render legal-move dots during premove selection (zero TS rule logic).
+    if (!interactive || activeOrigin === null) {
       return map;
     }
     for (const mv of legalByOrigin.get(activeOrigin) ?? []) {
       map.set(mv.to, mv);
     }
     return map;
-  }, [activeOrigin, legalByOrigin]);
+  }, [interactive, activeOrigin, legalByOrigin]);
 
   const commitMove = (mv: LegalMoveDto, viaDrag: boolean) => {
     if (viaDrag) {
@@ -149,6 +157,28 @@ export function Board({
   };
 
   const activateSquare = (sq: number) => {
+    if (canPremove) {
+      if (selectedSq !== null) {
+        if (selectedSq === sq) {
+          setSelectedSq(null);
+          if (premove?.from === sq) {
+            onSetPremove?.(null);
+          }
+          return;
+        }
+        onSetPremove?.({ from: selectedSq, to: sq });
+        setSelectedSq(null);
+        return;
+      }
+      const piece = snapshot.board[sq];
+      if (piece && piece.color === premoveColor) {
+        setSelectedSq(sq);
+      } else if (premove !== null) {
+        onSetPremove?.(null);
+      }
+      return;
+    }
+
     if (!interactive) {
       return;
     }
@@ -207,10 +237,13 @@ export function Board({
         activateSquare(sq);
         return;
       case 'Escape':
-        if (selectedSq !== null) {
+        if (selectedSq !== null || (canPremove && premove !== null)) {
           event.preventDefault();
           event.stopPropagation();
           setSelectedSq(null);
+          if (canPremove && premove !== null) {
+            onSetPremove?.(null);
+          }
         }
         return;
       default:
@@ -229,7 +262,50 @@ export function Board({
     event: ReactPointerEvent<HTMLButtonElement>,
     sq: number,
   ) => {
-    if (!interactive || event.isPrimary === false || event.button !== 0 || drag?.active) {
+    if ((!interactive && !canPremove) || event.isPrimary === false || event.button !== 0 || drag?.active) {
+      return;
+    }
+
+    if (canPremove) {
+      if (selectedSq !== null && sq !== selectedSq) {
+        onSetPremove?.({ from: selectedSq, to: sq });
+        setSelectedSq(null);
+        setDrag(null);
+        return;
+      }
+      const piece = snapshot.board[sq];
+      if (piece && piece.color === premoveColor) {
+        const rect = boardRef.current?.getBoundingClientRect();
+        const squareSize = rect && rect.width > 0 ? rect.width / 8 : 56;
+        const wasSelectedOnDown = selectedSq === sq;
+        setSelectedSq(sq);
+        setFocusedSq(sq);
+        setDrag({
+          pointerId: event.pointerId,
+          fromSq: sq,
+          piece,
+          startX: event.clientX,
+          startY: event.clientY,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          squareSize,
+          active: false,
+          wasSelectedOnDown,
+        });
+        if (typeof boardRef.current?.setPointerCapture === 'function') {
+          try {
+            boardRef.current.setPointerCapture(event.pointerId);
+          } catch {
+            // Safe ignore on synthetic events / browsers without capture.
+          }
+        }
+      } else {
+        setSelectedSq(null);
+        setDrag(null);
+        if (premove !== null) {
+          onSetPremove?.(null);
+        }
+      }
       return;
     }
 
@@ -298,6 +374,12 @@ export function Board({
     if (drag.active) {
       const dropSq = resolveSquareFromPoint(event.clientX, event.clientY);
       if (dropSq !== null && dropSq !== drag.fromSq) {
+        if (canPremove) {
+          onSetPremove?.({ from: drag.fromSq, to: dropSq });
+          setSelectedSq(null);
+          setDrag(null);
+          return;
+        }
         const mv = (legalByOrigin.get(drag.fromSq) ?? []).find((m) => m.to === dropSq);
         if (mv) {
           commitMove(mv, true);
@@ -308,6 +390,9 @@ export function Board({
     } else {
       if (drag.wasSelectedOnDown) {
         setSelectedSq(null);
+        if (canPremove && premove?.from === drag.fromSq) {
+          onSetPremove?.(null);
+        }
       }
       setDrag(null);
     }
@@ -348,6 +433,7 @@ export function Board({
       const isLight = ((file + rank) & 1) === 1;
       const piece = snapshot.board[sq];
       const isLast = lastMove !== null && (lastMove.from === sq || lastMove.to === sq);
+      const isPremove = premove !== null && (premove.from === sq || premove.to === sq);
       const isSelected = activeOrigin === sq;
       const isCheck = snapshot.inCheckSquare === sq;
       const targetMove = targetsForSelected.get(sq);
@@ -380,7 +466,13 @@ export function Board({
             className="relative flex h-full w-full items-center justify-center p-0 select-none focus:outline-none focus-visible:z-30 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)]"
             style={{
               backgroundColor: isLight ? theme.light : theme.dark,
-              cursor: interactive && piece?.color === snapshot.sideToMove ? 'grab' : targetMove ? 'pointer' : 'default',
+              cursor:
+                (interactive && piece?.color === snapshot.sideToMove) ||
+                (canPremove && piece?.color === premoveColor)
+                  ? 'grab'
+                  : targetMove || (canPremove && selectedSq !== null)
+                    ? 'pointer'
+                    : 'default',
             }}
           >
             {isLast && (
@@ -388,6 +480,15 @@ export function Board({
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0"
                 style={{ backgroundColor: theme.lastMove }}
+              />
+            )}
+
+            {isPremove && (
+              <span
+                aria-hidden="true"
+                data-premove={algebraic}
+                className="pointer-events-none absolute inset-0"
+                style={{ backgroundColor: theme.premove }}
               />
             )}
 
@@ -482,7 +583,14 @@ export function Board({
           borderColor: 'var(--border)',
           touchAction: 'none',
         }}
-        onContextMenu={(e) => e.preventDefault()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          if (premove !== null) {
+            onSetPremove?.(null);
+          }
+          setSelectedSq(null);
+          setDrag(null);
+        }}
         onPointerMove={handleBoardPointerMove}
         onPointerUp={handleBoardPointerUp}
         onPointerCancel={handleBoardPointerCancel}

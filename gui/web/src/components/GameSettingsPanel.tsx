@@ -7,9 +7,11 @@ export interface GameSettingsPanelProps {
   mode: GameMode;
   themeId: BoardThemeId;
   soundMuted: boolean;
+  autoFlipPassAndPlay: boolean;
   engineConfig: EngineConfig;
   onChangeTheme: (themeId: BoardThemeId) => void;
   onToggleSound: () => void;
+  onToggleAutoFlipPassAndPlay: () => void;
   onUpdateEngineConfig: (patch: Partial<EngineConfig>) => void;
 }
 
@@ -24,9 +26,11 @@ export function GameSettingsPanel({
   mode,
   themeId,
   soundMuted,
+  autoFlipPassAndPlay,
   engineConfig,
   onChangeTheme,
   onToggleSound,
+  onToggleAutoFlipPassAndPlay,
   onUpdateEngineConfig,
 }: GameSettingsPanelProps) {
   const [depthDraft, setDepthDraft] = useState(String(engineConfig.customDepth));
@@ -130,6 +134,27 @@ export function GameSettingsPanel({
           {soundMuted ? 'Muted' : 'On'}
         </button>
       </div>
+
+      {mode === 'pass_and_play' && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+            Auto-Flip Board
+          </span>
+          <button
+            type="button"
+            aria-pressed={autoFlipPassAndPlay}
+            onClick={onToggleAutoFlipPassAndPlay}
+            className="min-h-[44px] min-w-[76px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[32px]"
+            style={{
+              backgroundColor: autoFlipPassAndPlay ? 'var(--accent)' : 'var(--bg-elevated)',
+              borderColor: autoFlipPassAndPlay ? 'var(--accent)' : 'var(--border)',
+              color: autoFlipPassAndPlay ? '#ffffff' : 'var(--text-muted)',
+            }}
+          >
+            {autoFlipPassAndPlay ? 'On' : 'Off'}
+          </button>
+        </div>
+      )}
 
       {mode !== 'pass_and_play' && (
         <div

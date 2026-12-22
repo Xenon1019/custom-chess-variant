@@ -23,6 +23,7 @@ export interface PersistedSettingsV1 {
   themeId: BoardThemeId;
   notation: NotationMode;
   soundMuted: boolean;
+  autoFlipPassAndPlay?: boolean;
   engineConfig: EngineConfig;
   timeControl: TimeControlConfig;
   sideChoice: SideChoice;
@@ -267,6 +268,9 @@ export function loadPersistedSettings(
   }
   if (typeof parsed.soundMuted === 'boolean') {
     out.soundMuted = parsed.soundMuted;
+  }
+  if (typeof parsed.autoFlipPassAndPlay === 'boolean') {
+    out.autoFlipPassAndPlay = parsed.autoFlipPassAndPlay;
   }
   if (
     typeof parsed.sideChoice === 'string' &&

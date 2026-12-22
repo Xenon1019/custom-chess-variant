@@ -211,4 +211,70 @@ describe('Board', () => {
     );
     expect(container.querySelector('[data-square="d3"] .piece-slide')).not.toBeInTheDocument();
   });
+
+  it('queues and cancels premoves via click, keyboard, Escape, and right-click with zero legal dots', () => {
+    const onSetPremove = vi.fn();
+    const snap = makeStartposSnapshot();
+    snap.sideToMove = 'b'; // Opponent's turn -> White can premove
+
+    const { container, rerender } = render(
+      <Board
+        snapshot={snap}
+        flipped={false}
+        themeId="slate"
+        lastMove={null}
+        interactive={false}
+        premoveColor="w"
+        premove={null}
+        onSetPremove={onSetPremove}
+        onMove={vi.fn()}
+      />,
+    );
+
+    const grid = screen.getByRole('grid', { name: 'Vanguard chessboard' });
+    const d2 = container.querySelector('[data-square="d2"]') as HTMLButtonElement;
+    const d3 = container.querySelector('[data-square="d3"]') as HTMLButtonElement;
+
+    // Clicking White pawn d2 shows NO legal dots in premove mode.
+    fireEvent.pointerDown(d2, { button: 0, pointerId: 1 });
+    fireEvent.pointerUp(grid, { pointerId: 1 });
+    expect(container.querySelectorAll('[data-legal-dot]')).toHaveLength(0);
+
+    // Clicking d3 queues premove { from: 11 (d2), to: 19 (d3) }.
+    fireEvent.pointerDown(d3, { button: 0, pointerId: 2 });
+    expect(onSetPremove).toHaveBeenCalledWith({ from: 11, to: 19 });
+
+    // Keyboard queue works too (Enter on d2, ArrowUp, Enter on d3).
+    onSetPremove.mockClear();
+    d2.focus();
+    fireEvent.keyDown(d2, { key: 'Enter' });
+    fireEvent.keyDown(d2, { key: 'ArrowUp' });
+    fireEvent.keyDown(d3, { key: 'Enter' });
+    expect(onSetPremove).toHaveBeenCalledWith({ from: 11, to: 19 });
+
+    // Active premove renders [data-premove] highlights; Escape & right-click cancel.
+    rerender(
+      <Board
+        snapshot={snap}
+        flipped={false}
+        themeId="slate"
+        lastMove={null}
+        interactive={false}
+        premoveColor="w"
+        premove={{ from: 11, to: 19 }}
+        onSetPremove={onSetPremove}
+        onMove={vi.fn()}
+      />,
+    );
+    expect(container.querySelector('[data-premove="d2"]')).toBeInTheDocument();
+    expect(container.querySelector('[data-premove="d3"]')).toBeInTheDocument();
+
+    onSetPremove.mockClear();
+    fireEvent.keyDown(d2, { key: 'Escape' });
+    expect(onSetPremove).toHaveBeenCalledWith(null);
+
+    onSetPremove.mockClear();
+    fireEvent.contextMenu(grid);
+    expect(onSetPremove).toHaveBeenCalledWith(null);
+  });
 });

@@ -43,13 +43,17 @@ Specification: [SPEC.md](SPEC.md) · Architecture: [ARCHITECTURE.md](ARCHITECTUR
 - [x] Keep `GameStatusBanner` `aria-live="polite"` container mounted across ongoing/terminal transitions (`GameStatusBanner.tsx`)
 - [x] Clamp upper bounds & reconcile preset in `sanitizeTimeControl` (`persistence.ts`), and skip forward slide animation when stepping backward in history (`Board.tsx`)
 
+## Post-v1 Completed
+
+- [x] Captured pieces & material difference bar (`gui/web/src/state/material.ts`, `PlayerBar.tsx`)
+- [x] Pass-and-Play auto-flip toggle (`gameReducer.ts`, `persistence.ts`, `GameSettingsPanel.tsx`)
+- [x] Premoves in Play vs Vanguard (`Board.tsx`, `boardThemes.ts`, `App.tsx`, validated via `vanguard-wasm` `legalMoves`)
+- [x] PWA "Update available — Reload" prompt (`gui/web/src/hooks/usePwaUpdate.ts`, `App.tsx`)
+
 ## Deferred GUI Backlog (Post-v1)
 
 - Engine vs Engine mode (e.g., NNUE vs HCE)
 - Visual Board Editor
 - `MultiPV` analysis lines UI (once `MultiPV` lands in core `vanguard`)
 - Nested variation trees
-- Premoves in Play vs Vanguard
-- Captured pieces & material difference bar
-- Pass-and-Play auto-flip toggle
 - Native PC `EngineAdapter` backend (local bridge or Tauri v2)

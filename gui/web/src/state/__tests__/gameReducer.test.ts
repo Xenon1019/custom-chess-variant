@@ -195,4 +195,43 @@ describe('gameReducer', () => {
     state = gameReducer(state, { type: 'LOAD_POSITION', startFen: START_FEN });
     expect(state.restoredClockTimes).toBeNull();
   });
+
+  it('auto-flips board on move, undo, and toggle when enabled in pass_and_play only', () => {
+    let state = createInitialGameState(START_FEN);
+    expect(state.autoFlipPassAndPlay).toBe(false);
+
+    // Enabling auto-flip in play_ai must NOT flip the board.
+    state = gameReducer(state, { type: 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY' });
+    expect(state.autoFlipPassAndPlay).toBe(true);
+    expect(state.flipped).toBe(false);
+
+    // Switching to pass_and_play keeps White bottom at ply 0.
+    state = gameReducer(state, { type: 'SET_MODE', mode: 'pass_and_play' });
+    expect(state.flipped).toBe(false);
+
+    // After White plays d2d3, Black is to move -> board auto-flips to Black.
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd2d3' });
+    expect(state.flipped).toBe(true);
+
+    // Manual flip still works.
+    state = gameReducer(state, { type: 'FLIP_BOARD' });
+    expect(state.flipped).toBe(false);
+
+    // History scrubbing must not unexpectedly flip.
+    state = gameReducer(state, { type: 'STEP_PLY', delta: -1 });
+    expect(state.flipped).toBe(false);
+    state = gameReducer(state, { type: 'JUMP_END' });
+    expect(state.flipped).toBe(false);
+
+    // Undo brings back White to move -> auto-flips to White.
+    state = gameReducer(state, { type: 'UNDO' });
+    expect(state.flipped).toBe(false);
+
+    // Turning toggle on after Black is to move immediately orients to Black.
+    state = gameReducer(state, { type: 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd2d3' });
+    expect(state.flipped).toBe(false);
+    state = gameReducer(state, { type: 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY' });
+    expect(state.flipped).toBe(true);
+  });
 });

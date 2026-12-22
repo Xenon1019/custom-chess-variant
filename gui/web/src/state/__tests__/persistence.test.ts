@@ -78,6 +78,7 @@ describe('persistence', () => {
         themeId: 'walnut',
         notation: 'uci',
         soundMuted: true,
+        autoFlipPassAndPlay: true,
         sideChoice: 'b',
         engineConfig: {
           strength: 'custom',
@@ -97,6 +98,7 @@ describe('persistence', () => {
       themeId: 'walnut',
       notation: 'uci',
       soundMuted: true,
+      autoFlipPassAndPlay: true,
       sideChoice: 'b',
       engineConfig: {
         strength: 'custom',
