@@ -80,6 +80,9 @@ fn uci_handshake_and_options() {
     assert!(lines
         .iter()
         .any(|l| l.contains("option name MoveNotation")));
+    assert!(lines
+        .iter()
+        .any(|l| l == "option name MultiPV type spin default 1 min 1 max 256"));
     assert!(lines.iter().any(|l| l == "uciok"));
     assert!(lines.iter().any(|l| l == "readyok"));
 }
@@ -188,4 +191,53 @@ fn uci_go_infinite_waits_for_stop_on_trivial_endgame() {
         after_stop.lines().any(|l| l == "bestmove e8f7"),
         "expected bestmove e8f7 after stop:\n{after_stop}"
     );
+}
+
+#[test]
+fn uci_multipv_across_notation_modes_and_validation() {
+    let promo_fen = "7k/P3P1pp/8/6K1/4b3/8/8/8 w - - 0 1";
+    for notation in ["UCI", "SAN", "Both"] {
+        let lines = run_session(&[
+            "setoption name MultiPV value 0",
+            "setoption name MultiPV value 257",
+            "setoption name MultiPV value 3",
+            &format!("setoption name MoveNotation value {notation}"),
+            &format!("position fen {promo_fen}"),
+            "go depth 3",
+            "quit",
+        ]);
+
+        let d3_lines: Vec<&str> = lines
+            .iter()
+            .map(String::as_str)
+            .filter(|l| l.starts_with("info depth 3 ") && l.contains(" multipv "))
+            .collect();
+        assert_eq!(
+            d3_lines.len(),
+            3,
+            "notation={notation}: expected 3 depth-3 multipv lines, got {d3_lines:?}"
+        );
+        assert!(d3_lines[0].contains(" multipv 1 "));
+        assert!(d3_lines[1].contains(" multipv 2 "));
+        assert!(d3_lines[2].contains(" multipv 3 "));
+
+        let pv1_first = d3_lines[0]
+            .split(" pv ")
+            .nth(1)
+            .and_then(|s| s.split_whitespace().next())
+            .expect("missing pv on multipv 1");
+        let bestmove = lines
+            .iter()
+            .find_map(|l| l.strip_prefix("bestmove "))
+            .expect("missing bestmove");
+        assert_eq!(bestmove, pv1_first, "notation={notation}");
+
+        if notation == "Both" {
+            let pv_san_count = lines
+                .iter()
+                .filter(|l| l.starts_with("info string pv_san "))
+                .count();
+            assert!(pv_san_count >= 3, "expected paired pv_san lines");
+        }
+    }
 }

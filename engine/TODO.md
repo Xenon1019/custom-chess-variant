@@ -45,5 +45,5 @@
 - Dynamic time management (early exit on forced/stable PV moves; extension on score drop/best-move flip)
 
 ### UCI & Tooling
-- `MultiPV` UCI option (`option name MultiPV type spin default 1 min 1 max 256`) emitting `info ... multipv <k> ...` across `UCI`/`SAN`/`Both` `MoveNotation` modes
+- [x] `MultiPV` UCI option (`option name MultiPV type spin default 1 min 1 max 256`) emitting `info ... multipv <k> ...` across `UCI`/`SAN`/`Both` `MoveNotation` modes (`engine/src/search.rs`, `engine/src/uci.rs`)
 - Web/PWA + WASM GUI in `../gui/` (`gui/wasm/` + `gui/web/`; spec in [../gui/SPEC.md](../gui/SPEC.md), checklist in [../gui/TODO.md](../gui/TODO.md))

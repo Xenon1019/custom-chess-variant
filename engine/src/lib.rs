@@ -28,7 +28,8 @@ pub use moves::{parse_uci_move_syntax, Move, ParsedUciMove};
 pub use perft::{divide, perft};
 pub use san::{format_san, format_san_with_legal, parse_san, SanError};
 pub use search::{
-    score_to_mate_moves, SearchInfo, SearchResult, Searcher, INF, MATE_SCORE, MATE_THRESHOLD,
+    score_to_mate_moves, PvLine, SearchInfo, SearchResult, Searcher, INF, MATE_SCORE,
+    MATE_THRESHOLD, MAX_MULTI_PV,
 };
 pub use time::{ClockFn, SearchLimits};
 pub use tt::TranspositionTable;

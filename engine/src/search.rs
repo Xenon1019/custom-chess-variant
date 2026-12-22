@@ -15,6 +15,7 @@ pub const INF: i32 = 30_000;
 pub const MATE_SCORE: i32 = 29_000;
 pub const MATE_THRESHOLD: i32 = 28_000;
 pub const MAX_PLY: usize = 128;
+pub const MAX_MULTI_PV: usize = 256;
 
 const DEFAULT_MAX_DEPTH: u32 = 64;
 const MAX_CHECK_EXT_PLY: u32 = 24;
@@ -182,9 +183,17 @@ fn least_valuable_attacker(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PvLine {
+    pub multipv: u32,
+    pub score: i32,
+    pub pv: Vec<Move>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchInfo {
     pub depth: u32,
     pub seldepth: u32,
+    pub multipv: u32,
     pub score: i32,
     pub nodes: u64,
     pub time_ms: u64,
@@ -202,6 +211,15 @@ pub struct SearchResult {
     pub nodes: u64,
     pub time_ms: u64,
     pub pv: Vec<Move>,
+    pub pv_lines: Vec<PvLine>,
+}
+
+#[derive(Clone, Debug)]
+struct RootMove {
+    mv: Move,
+    score: i32,
+    prev_score: i32,
+    pv: Vec<Move>,
 }
 
 fn boxed_history() -> Box<[[[i32; 64]; 64]; 2]> {
@@ -329,6 +347,7 @@ pub struct Searcher {
     pv_table: Box<[[Move; MAX_PLY]; MAX_PLY]>,
     pv_len: [usize; MAX_PLY],
     eval_mode: EvalMode,
+    multi_pv: usize,
     nnue_net: &'static NnueNet,
     acc_stack: Box<AccStack>,
 }
@@ -350,9 +369,20 @@ impl Searcher {
             pv_table: boxed_pv_table(),
             pv_len: [0; MAX_PLY],
             eval_mode: EvalMode::default(),
+            multi_pv: 1,
             nnue_net: nnue::default_net(),
             acc_stack: Box::new(AccStack::new()),
         }
+    }
+
+    #[inline]
+    pub fn multi_pv(&self) -> usize {
+        self.multi_pv
+    }
+
+    #[inline]
+    pub fn set_multi_pv(&mut self, count: usize) {
+        self.multi_pv = count.clamp(1, MAX_MULTI_PV);
     }
 
     #[inline]
@@ -427,6 +457,7 @@ impl Searcher {
                 nodes: 0,
                 time_ms: 0,
                 pv: Vec::new(),
+                pv_lines: Vec::new(),
             };
         }
 
@@ -439,6 +470,19 @@ impl Searcher {
             .max_depth
             .unwrap_or(DEFAULT_MAX_DEPTH)
             .clamp(1, (MAX_PLY - 1) as u32);
+
+        let effective_multi_pv = self.multi_pv.min(root_moves.len());
+        if effective_multi_pv > 1 {
+            return self.search_multipv(
+                &mut root_pos,
+                &root_moves,
+                effective_multi_pv,
+                max_depth,
+                limits,
+                &tm,
+                &mut on_info,
+            );
+        }
 
         let mut best_move = root_moves[0];
         let mut best_score: i32 = 0;
@@ -454,7 +498,12 @@ impl Searcher {
                 seldepth: 0,
                 nodes: 0,
                 time_ms: tm.elapsed_ms(),
-                pv: best_pv,
+                pv: best_pv.clone(),
+                pv_lines: vec![PvLine {
+                    multipv: 1,
+                    score: 0,
+                    pv: best_pv,
+                }],
             };
         }
 
@@ -518,6 +567,7 @@ impl Searcher {
             on_info(&SearchInfo {
                 depth,
                 seldepth: self.seldepth,
+                multipv: 1,
                 score,
                 nodes: self.nodes,
                 time_ms,
@@ -542,8 +592,390 @@ impl Searcher {
             seldepth: self.seldepth,
             nodes: self.nodes,
             time_ms: tm.elapsed_ms(),
-            pv: best_pv,
+            pv: best_pv.clone(),
+            pv_lines: vec![PvLine {
+                multipv: 1,
+                score: best_score,
+                pv: best_pv,
+            }],
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_multipv<F>(
+        &mut self,
+        root_pos: &mut Position,
+        root_moves: &MoveList,
+        effective_multi_pv: usize,
+        max_depth: u32,
+        limits: &SearchLimits,
+        tm: &TimeManager,
+        on_info: &mut F,
+    ) -> SearchResult
+    where
+        F: FnMut(&SearchInfo),
+    {
+        let root_hash = root_pos.hash();
+        let root_us = root_pos.side_to_move();
+        let root_in_check = root_pos.is_in_check(root_us);
+        let tt_move = self
+            .tt
+            .probe(root_hash, 0)
+            .map(|e| e.best_move)
+            .unwrap_or(Move::NONE);
+
+        let mut scored_moves: Vec<(i32, Move)> = Vec::with_capacity(root_moves.len());
+        let us_idx = root_us.index();
+        for &mv in root_moves {
+            let order_score = if mv == tt_move {
+                i32::MAX
+            } else if mv.is_capture() || mv.is_promotion() {
+                if mv.is_promotion() || see(root_pos, mv) >= 0 {
+                    1_000_000 + score_tactical_move(root_pos, mv)
+                } else {
+                    -1_000_000 + score_tactical_move(root_pos, mv)
+                }
+            } else {
+                self.history[us_idx][mv.from().index()][mv.to().index()]
+            };
+            scored_moves.push((order_score, mv));
+        }
+        scored_moves.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+        let mut root_entries: Vec<RootMove> = scored_moves
+            .into_iter()
+            .map(|(_, mv)| RootMove {
+                mv,
+                score: 0,
+                prev_score: 0,
+                pv: vec![mv],
+            })
+            .collect();
+
+        let mut best_lines: Vec<PvLine> = root_entries
+            .iter()
+            .take(effective_multi_pv)
+            .enumerate()
+            .map(|(idx, e)| PvLine {
+                multipv: (idx + 1) as u32,
+                score: e.score,
+                pv: e.pv.clone(),
+            })
+            .collect();
+
+        if self.stop_flag.load(Ordering::Relaxed) {
+            return SearchResult {
+                best_move: Some(best_lines[0].pv[0]),
+                score: 0,
+                depth: 0,
+                seldepth: 0,
+                nodes: 0,
+                time_ms: tm.elapsed_ms(),
+                pv: best_lines[0].pv.clone(),
+                pv_lines: best_lines,
+            };
+        }
+
+        let mut completed_depth = 0u32;
+
+        for depth in 1..=max_depth {
+            if depth > 1 && tm.should_stop_before_next_depth(self.nodes) {
+                break;
+            }
+
+            for entry in &mut root_entries {
+                entry.prev_score = entry.score;
+            }
+
+            let mut completed_pvs_in_depth = 0usize;
+            for pv_idx in 0..effective_multi_pv {
+                let prev = root_entries[pv_idx].prev_score;
+                let (score, best_idx, best_pv) = if depth >= 4 && prev.abs() < MATE_THRESHOLD {
+                    let mut delta = ASPIRATION_WINDOW;
+                    let mut alpha = (prev - delta).max(-INF);
+                    let mut beta = (prev + delta).min(INF);
+                    loop {
+                        let (s, idx, pv) = self.search_root_multipv(
+                            root_pos,
+                            &root_entries,
+                            pv_idx,
+                            depth,
+                            alpha,
+                            beta,
+                            root_in_check,
+                            tm,
+                        );
+                        if self.aborted {
+                            break (0, pv_idx, Vec::new());
+                        }
+                        if s <= alpha {
+                            delta *= 2;
+                            if delta > ASPIRATION_MAX_DELTA {
+                                alpha = -INF;
+                                beta = INF;
+                            } else {
+                                alpha = (prev - delta).max(-INF);
+                            }
+                        } else if s >= beta {
+                            if idx != pv_idx {
+                                root_entries.swap(pv_idx, idx);
+                            }
+                            delta *= 2;
+                            if delta > ASPIRATION_MAX_DELTA {
+                                alpha = -INF;
+                                beta = INF;
+                            } else {
+                                beta = (prev + delta).min(INF);
+                            }
+                        } else {
+                            break (s, idx, pv);
+                        }
+                    }
+                } else {
+                    self.search_root_multipv(
+                        root_pos,
+                        &root_entries,
+                        pv_idx,
+                        depth,
+                        -INF,
+                        INF,
+                        root_in_check,
+                        tm,
+                    )
+                };
+
+                if self.aborted {
+                    break;
+                }
+
+                root_entries[best_idx].score = score;
+                root_entries[best_idx].pv = if best_pv.is_empty() {
+                    vec![root_entries[best_idx].mv]
+                } else {
+                    best_pv
+                };
+                if best_idx > pv_idx {
+                    root_entries[pv_idx..=best_idx].rotate_right(1);
+                }
+                // Maintain monotonic non-increasing order across selected lines immediately.
+                root_entries[0..=pv_idx].sort_by_key(|a| std::cmp::Reverse(a.score));
+
+                // Only pv_idx == 0 represents the global best over all legal moves at root.
+                if pv_idx == 0 {
+                    let ext_depth = if root_in_check { depth + 1 } else { depth };
+                    self.tt.store(
+                        root_hash,
+                        root_entries[0].mv,
+                        root_entries[0].score,
+                        ext_depth as u8,
+                        Bound::Exact,
+                        0,
+                    );
+                }
+                completed_pvs_in_depth += 1;
+            }
+
+            if self.aborted {
+                if completed_depth == 0 && completed_pvs_in_depth > 0 {
+                    best_lines = root_entries
+                        .iter()
+                        .take(completed_pvs_in_depth)
+                        .enumerate()
+                        .map(|(idx, e)| PvLine {
+                            multipv: (idx + 1) as u32,
+                            score: e.score,
+                            pv: e.pv.clone(),
+                        })
+                        .collect();
+                }
+                break;
+            }
+
+            completed_depth = depth;
+            best_lines = root_entries
+                .iter()
+                .take(effective_multi_pv)
+                .enumerate()
+                .map(|(idx, e)| PvLine {
+                    multipv: (idx + 1) as u32,
+                    score: e.score,
+                    pv: e.pv.clone(),
+                })
+                .collect();
+
+            let time_ms = tm.elapsed_ms();
+            let nps = self
+                .nodes
+                .saturating_mul(1000)
+                .checked_div(time_ms)
+                .unwrap_or(self.nodes);
+            let hashfull = self.tt.hashfull_permille();
+
+            for line in &best_lines {
+                on_info(&SearchInfo {
+                    depth,
+                    seldepth: self.seldepth,
+                    multipv: line.multipv,
+                    score: line.score,
+                    nodes: self.nodes,
+                    time_ms,
+                    nps,
+                    hashfull,
+                    pv: line.pv.clone(),
+                });
+            }
+
+            if !limits.infinite
+                && limits.max_depth.is_none()
+                && best_lines.iter().all(|l| l.score.abs() >= MATE_THRESHOLD)
+            {
+                break;
+            }
+        }
+
+        SearchResult {
+            best_move: Some(best_lines[0].pv[0]),
+            score: best_lines[0].score,
+            depth: completed_depth,
+            seldepth: self.seldepth,
+            nodes: self.nodes,
+            time_ms: tm.elapsed_ms(),
+            pv: best_lines[0].pv.clone(),
+            pv_lines: best_lines,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_root_multipv(
+        &mut self,
+        pos: &mut Position,
+        root_entries: &[RootMove],
+        pv_idx: usize,
+        depth: u32,
+        mut alpha: i32,
+        beta: i32,
+        in_check: bool,
+        tm: &TimeManager,
+    ) -> (i32, usize, Vec<Move>) {
+        self.pv_len[0] = 0;
+        self.nodes += 1;
+        if (self.nodes & ABORT_CHECK_MASK) == 0 && tm.should_abort(self.nodes) {
+            self.aborted = true;
+            return (0, pv_idx, Vec::new());
+        }
+
+        let us = pos.side_to_move();
+        let ext_depth = if in_check { depth + 1 } else { depth };
+        let lmr = lmr_table();
+
+        let mut best_score = -INF;
+        let mut best_idx = pv_idx;
+        let mut best_pv = Vec::new();
+        let mut quiet_tried = [Move::NONE; movegen::MAX_MOVES];
+        let mut quiet_count = 0usize;
+
+        for (i, entry) in root_entries.iter().enumerate().skip(pv_idx) {
+            let mv = entry.mv;
+            let moved_piece = if self.eval_mode == EvalMode::Nnue {
+                pos.piece_at(mv.from()).map(|(_, p)| p)
+            } else {
+                None
+            };
+
+            let undo = pos.make_move(mv);
+            if let Some(mp) = moved_piece {
+                self.acc_stack.push_move(0, us, mp, mv, undo.captured);
+            }
+
+            let move_num = (i - pv_idx + 1) as u32;
+            let is_quiet = !mv.is_capture() && !mv.is_promotion();
+            let gives_check = pos.is_in_check(us.opposite());
+
+            let s = if move_num == 1 {
+                -self.negamax(pos, ext_depth - 1, 1, -beta, -alpha, true, true, tm)
+            } else {
+                let mut reduction = 0u32;
+                if ext_depth >= LMR_MIN_DEPTH
+                    && move_num >= LMR_MIN_MOVE_INDEX
+                    && !in_check
+                    && !gives_check
+                    && is_quiet
+                    && mv != self.killers[0][0]
+                    && mv != self.killers[0][1]
+                {
+                    let d_idx = (ext_depth as usize).min(63);
+                    let m_idx = (move_num as usize).min(63);
+                    reduction = lmr[d_idx][m_idx].min(ext_depth.saturating_sub(2));
+                }
+
+                let mut score = -self.negamax(
+                    pos,
+                    ext_depth - 1 - reduction,
+                    1,
+                    -alpha - 1,
+                    -alpha,
+                    false,
+                    true,
+                    tm,
+                );
+                if !self.aborted && reduction > 0 && score > alpha {
+                    score = -self.negamax(
+                        pos,
+                        ext_depth - 1,
+                        1,
+                        -alpha - 1,
+                        -alpha,
+                        false,
+                        true,
+                        tm,
+                    );
+                }
+                if !self.aborted && score > alpha && score < beta {
+                    score = -self.negamax(pos, ext_depth - 1, 1, -beta, -alpha, true, true, tm);
+                }
+                score
+            };
+
+            pos.unmake_move(mv, undo);
+
+            if self.aborted {
+                return (0, best_idx, best_pv);
+            }
+
+            if s > best_score {
+                best_score = s;
+                best_idx = i;
+                if s > alpha || move_num == 1 {
+                    let child_len = self.pv_len[1].min(MAX_PLY - 1);
+                    let mut pv = Vec::with_capacity(child_len + 1);
+                    pv.push(mv);
+                    pv.extend_from_slice(&self.pv_table[1][..child_len]);
+                    best_pv = pv;
+                }
+                if s > alpha {
+                    alpha = s;
+                    if alpha >= beta {
+                        if is_quiet {
+                            self.record_killer(0, mv);
+                            self.update_history_gravity(
+                                us.index(),
+                                mv,
+                                &quiet_tried[..quiet_count],
+                                ext_depth,
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+
+            if is_quiet && quiet_count < quiet_tried.len() {
+                quiet_tried[quiet_count] = mv;
+                quiet_count += 1;
+            }
+        }
+
+        (best_score, best_idx, best_pv)
     }
 
     #[inline]

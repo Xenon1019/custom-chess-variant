@@ -8,11 +8,12 @@ use crate::board::Position;
 use crate::eval::EvalMode;
 use crate::moves::Move;
 use crate::san::format_san;
-use crate::search::{score_to_mate_moves, SearchInfo, Searcher};
+use crate::search::{score_to_mate_moves, SearchInfo, Searcher, MAX_MULTI_PV};
 use crate::time::SearchLimits;
 use crate::variant::{ENGINE_AUTHOR, ENGINE_NAME, ENGINE_VERSION, VARIANT_NAME};
 
 const DEFAULT_HASH_MB: usize = 16;
+const DEFAULT_MULTI_PV: usize = 1;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum MoveNotation {
@@ -35,6 +36,7 @@ pub struct UciEngine<W: Write + Send + 'static> {
     searcher: Option<Searcher>,
     hash_mb: usize,
     eval_mode: EvalMode,
+    multi_pv: usize,
     stop_flag: Arc<AtomicBool>,
     worker: Option<JoinHandle<Searcher>>,
     notation: MoveNotation,
@@ -47,11 +49,13 @@ impl<W: Write + Send + 'static> UciEngine<W> {
         let eval_mode = EvalMode::default();
         let mut searcher = Searcher::with_stop_flag(DEFAULT_HASH_MB, Arc::clone(&stop_flag));
         searcher.set_eval_mode(eval_mode);
+        searcher.set_multi_pv(DEFAULT_MULTI_PV);
         Self {
             pos: Position::startpos(),
             searcher: Some(searcher),
             hash_mb: DEFAULT_HASH_MB,
             eval_mode,
+            multi_pv: DEFAULT_MULTI_PV,
             stop_flag,
             worker: None,
             notation: MoveNotation::default(),
@@ -91,6 +95,7 @@ impl<W: Write + Send + 'static> UciEngine<W> {
                     let mut searcher =
                         Searcher::with_stop_flag(self.hash_mb, Arc::clone(&self.stop_flag));
                     searcher.set_eval_mode(self.eval_mode);
+                    searcher.set_multi_pv(self.multi_pv);
                     self.searcher = Some(searcher);
                 }
             }
@@ -138,6 +143,9 @@ impl<W: Write + Send + 'static> UciEngine<W> {
             format!("option name UCI_Variant type combo default {VARIANT_NAME} var {VARIANT_NAME}"),
             "option name MoveNotation type combo default UCI var UCI var SAN var Both".to_string(),
             "option name UseNNUE type check default true".to_string(),
+            format!(
+                "option name MultiPV type spin default {DEFAULT_MULTI_PV} min 1 max {MAX_MULTI_PV}"
+            ),
             "uciok".to_string(),
         ];
         if let Ok(mut guard) = self.out.lock() {
@@ -228,6 +236,16 @@ impl<W: Write + Send + 'static> UciEngine<W> {
                     }
                 }
                 _ => eprintln!("invalid UseNNUE value: '{value}' (expected true|false)"),
+            },
+            "multipv" => match value.parse::<usize>() {
+                Ok(n) if (1..=MAX_MULTI_PV).contains(&n) => {
+                    self.shutdown();
+                    self.multi_pv = n;
+                    if let Some(searcher) = &mut self.searcher {
+                        searcher.set_multi_pv(n);
+                    }
+                }
+                _ => eprintln!("invalid MultiPV value: '{value}' (expected 1..={MAX_MULTI_PV})"),
             },
             "uci_variant" => {
                 if !value.eq_ignore_ascii_case(VARIANT_NAME) {
@@ -444,8 +462,15 @@ fn emit_info<W: Write>(
 ) {
     let score = format_score(info.score);
     let prefix = format!(
-        "info depth {} seldepth {} score {} nodes {} nps {} hashfull {} time {}",
-        info.depth, info.seldepth, score, info.nodes, info.nps, info.hashfull, info.time_ms
+        "info depth {} seldepth {} multipv {} score {} nodes {} nps {} hashfull {} time {}",
+        info.depth,
+        info.seldepth,
+        info.multipv,
+        score,
+        info.nodes,
+        info.nps,
+        info.hashfull,
+        info.time_ms
     );
 
     match notation {

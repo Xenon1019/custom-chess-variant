@@ -443,3 +443,120 @@ fn custom_clock_drives_time_limits_deterministically() {
     assert!(res.depth >= 2);
     assert!(pos.legal_moves().contains(res.best_move.unwrap()));
 }
+
+#[test]
+fn multipv_distinct_sorted_lines_nnue_and_hce() {
+    use std::collections::HashSet;
+    use vanguard::EvalMode;
+
+    let fens = [
+        Position::startpos().to_fen(),
+        "7k/P3P1pp/8/6K1/4b3/8/8/8 w - - 0 1".to_string(),
+    ];
+
+    for mode in [EvalMode::Nnue, EvalMode::Hce] {
+        for fen in &fens {
+            let pos = Position::from_fen(fen).unwrap();
+            let legal = pos.legal_moves();
+            let mut searcher = Searcher::new(8);
+            searcher.set_eval_mode(mode);
+            searcher.set_multi_pv(3);
+            assert_eq!(searcher.multi_pv(), 3);
+
+            let mut by_depth: std::collections::BTreeMap<u32, Vec<u32>> =
+                std::collections::BTreeMap::new();
+            let res = searcher.search_with_callback(
+                &pos,
+                &SearchLimits {
+                    max_depth: Some(4),
+                    ..Default::default()
+                },
+                |info| {
+                    by_depth.entry(info.depth).or_default().push(info.multipv);
+                },
+            );
+
+            assert_eq!(res.pv_lines.len(), 3, "mode={mode:?} fen={fen}");
+            assert_eq!(res.best_move, Some(res.pv_lines[0].pv[0]));
+            assert_eq!(res.score, res.pv_lines[0].score);
+            assert_eq!(res.pv, res.pv_lines[0].pv);
+
+            let mut seen = HashSet::new();
+            for (idx, line) in res.pv_lines.iter().enumerate() {
+                assert_eq!(line.multipv, (idx + 1) as u32);
+                assert!(!line.pv.is_empty());
+                assert!(legal.contains(line.pv[0]));
+                assert!(seen.insert(line.pv[0]), "duplicate root move in {res:?}");
+                if idx > 0 {
+                    assert!(
+                        res.pv_lines[idx - 1].score >= line.score,
+                        "scores not sorted descending: {:?}",
+                        res.pv_lines
+                    );
+                }
+            }
+
+            assert_eq!(by_depth.get(&4).map(Vec::as_slice), Some(&[1, 2, 3][..]));
+        }
+    }
+}
+
+#[test]
+fn multipv_clamps_to_legal_moves_and_terminal() {
+    // Forced mandatory-capture/escape position with only 2 legal moves: Ka1->b1 or Ka1->b2.
+    // Pinned pawn on d4 attacks Nc5 (pseudo-legal mandatory capture), so it cannot push!
+    let forced_fen = "4k3/6b1/8/2n5/3P4/8/8/K7 w - - 0 1";
+    let pos = Position::from_fen(forced_fen).unwrap();
+    let legal_count = pos.legal_moves().len();
+    assert!(legal_count < 5, "expected < 5 legal moves, got {legal_count}");
+
+    let mut searcher = Searcher::new(4);
+    searcher.set_multi_pv(5);
+    let res = searcher.search(
+        &pos,
+        &SearchLimits {
+            max_depth: Some(3),
+            ..Default::default()
+        },
+    );
+    assert_eq!(res.pv_lines.len(), legal_count);
+
+    // Terminal checkmate and stalemate-loss return empty pv_lines.
+    for term_fen in [
+        "7k/6Q1/5K2/8/8/8/8/8 b - - 0 1",
+        "7k/5Q2/6K1/8/8/8/8/8 b - - 0 1",
+    ] {
+        let tpos = Position::from_fen(term_fen).unwrap();
+        let tres = searcher.search(
+            &tpos,
+            &SearchLimits {
+                max_depth: Some(2),
+                ..Default::default()
+            },
+        );
+        assert_eq!(tres.best_move, None);
+        assert!(tres.pv_lines.is_empty());
+    }
+}
+
+#[test]
+fn multipv_one_matches_default_single_pv() {
+    let pos = Position::startpos();
+    let limits = SearchLimits {
+        max_depth: Some(4),
+        ..Default::default()
+    };
+
+    let mut s_default = Searcher::new(8);
+    let r_default = s_default.search(&pos, &limits);
+
+    let mut s_one = Searcher::new(8);
+    s_one.set_multi_pv(1);
+    let r_one = s_one.search(&pos, &limits);
+
+    assert_eq!(r_one.best_move, r_default.best_move);
+    assert_eq!(r_one.score, r_default.score);
+    assert_eq!(r_one.nodes, r_default.nodes);
+    assert_eq!(r_one.pv_lines.len(), 1);
+    assert_eq!(r_one.pv_lines[0].multipv, 1);
+}

@@ -88,6 +88,7 @@ def main():
         assert any("option name Clear Hash type button" in l for l in uci_lines), uci_lines
         assert any("option name UCI_Variant type combo" in l for l in uci_lines), uci_lines
         assert any("option name MoveNotation type combo" in l for l in uci_lines), uci_lines
+        assert any("option name MultiPV type spin default 1 min 1 max 256" in l for l in uci_lines), uci_lines
         print("OK handshake")
 
         client.send("isready")
@@ -166,6 +167,21 @@ def main():
         assert client.read_until("readyok")[-1] == "readyok"
         print("OK Hash / Clear Hash / ucinewgame")
 
+        # 6b. MultiPV=3 emission and invalid value rejection
+        client.send("setoption name MoveNotation value UCI")
+        client.send("setoption name MultiPV value 0")
+        client.send("setoption name MultiPV value 3")
+        client.send("position startpos moves d2d3 e7e6")
+        client.send("go depth 3")
+        mpv_lines = client.read_until("bestmove ")
+        d3_mpv = [l for l in mpv_lines if l.startswith("info depth 3 ") and " multipv " in l]
+        assert len(d3_mpv) == 3, d3_mpv
+        assert all(f" multipv {k} " in d3_mpv[k - 1] for k in (1, 2, 3)), d3_mpv
+        pv1_first = d3_mpv[0].split(" pv ", 1)[1].split()[0]
+        assert mpv_lines[-1] == f"bestmove {pv1_first}", mpv_lines
+        client.send("setoption name MultiPV value 1")
+        print("OK MultiPV (3 lines + validation)")
+
         # 7. Async go infinite + isready + stop
         client.send("setoption name MoveNotation value UCI")
         client.send("position startpos moves d2d3 e7e6")
@@ -197,6 +213,7 @@ def main():
         print(f"OK stdout hygiene ({len(client.all_stdout)} lines checked)")
 
         # Verify rejected promotion errors landed on stderr individually, and valid moves did not
+        assert any("invalid MultiPV value" in l for l in client.stderr_lines), client.stderr_lines
         assert any("a7a8q" in l for l in client.stderr_lines), client.stderr_lines
         assert any("d7d8k" in l for l in client.stderr_lines), client.stderr_lines
         assert not any("a7a8r" in l for l in client.stderr_lines), client.stderr_lines
