@@ -1,6 +1,6 @@
 # Vanguard GUI
 
-Cross-platform Web/PWA + Rust WASM interface for Vanguard (`custom-variant`). See [SPEC.md](SPEC.md) for v1 scope and [TODO.md](TODO.md) for phase progress.
+Cross-platform Web/PWA + Rust WASM interface for Vanguard (`custom-variant`). See [SPEC.md](SPEC.md) for v1 scope, [UI_DESIGN.md](UI_DESIGN.md) (and `design/` mockups) for layout & theme tokens, and [TODO.md](TODO.md) for phase progress.
 
 ## Prerequisites & Workspace-Local Setup
 
@@ -24,8 +24,9 @@ cargo clippy --manifest-path gui/wasm/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path gui/wasm/Cargo.toml
 node gui/scripts/test-wasm-node.mjs
 
-# Phase G2+: web frontend (uses workspace-local cache via gui/web/.npmrc)
-npm --prefix gui/web install
+# Phase G2+: web frontend (run from gui/web so .npmrc resolves cache inside gui/.tools/npm-cache)
+cd gui/web && npm install
+cd ../..
 npm --prefix gui/web run dev        # local server (accessible from WSL & Windows localhost)
 npm --prefix gui/web run typecheck
 npm --prefix gui/web run lint
