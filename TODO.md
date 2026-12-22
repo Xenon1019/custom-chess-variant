@@ -9,6 +9,19 @@
 - [x] Advanced pruning/search (`SEE`, aspiration windows, guarded `RFP`/`NMP`, `LMR`, Q-search SEE/delta, history gravity) & trained quantized incremental NNUE (`src/nnue.rs`, `examples/train_nnue.rs`, `assets/vanguard.nnue`, UCI `UseNNUE`)
 
 ## Future Backlog
-- Magic bitboards in `src/attacks.rs`
+
+### Performance
+- Magic bitboards in `src/attacks.rs` (slider attack lookup tables)
+- Staged/lazy move ordering (try `tt_move` before movegen/`see()`) and dedicated tactical movegen in `qsearch`
+- Lazy NNUE accumulator sync (update only on evaluated nodes) and explicit SIMD (`AVX2`/`SSE2`/`NEON`) kernels in `src/nnue.rs`
+- Multi-threaded search (`Lazy SMP`) with lock-free atomic TT and UCI `Threads` option
+- Vanguard-safe fast legality filtering (asymmetric discovered/blocked knight checks without full `make`/`unmake`)
+
+### Playing Strength
+- NNUE v2 pipeline: 250k–1M+ d4+ self-play samples (opening-weighted, multi-generation bootstrap), wider/SCReLU + king/phase-bucketed architecture, and automated SPRT/gauntlet match harness
+- Deeper search heuristics: improving/history-aware LMR, LMP & futility pruning, countermove/continuation/capture history, IIR & singular extensions, multi-slot TT buckets with cached static eval, and Q-search TT probing + mandatory-capture stand-pat hardening
+- Dynamic time management (early exit on forced/stable PV moves; extension on score drop/best-move flip)
+
+### UCI & Tooling
+- `MultiPV` UCI option (`option name MultiPV type spin default 1 min 1 max 256`) emitting `info ... multipv <k> ...` across `UCI`/`SAN`/`Both` `MoveNotation` modes
 - Dedicated GUI crate consuming `vanguard` lib API
-- Larger d4+ NNUE self-play training dataset, lazy TT-move ordering before `see()`, and king-bucketed/wider NNUE architecture
