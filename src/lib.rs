@@ -1,18 +1,29 @@
 pub mod attacks;
+pub mod bench;
 pub mod board;
+pub mod eval;
 pub mod fen;
 pub mod movegen;
 pub mod moves;
 pub mod perft;
 pub mod san;
+pub mod search;
+pub mod time;
+pub mod tt;
 pub mod types;
 pub mod variant;
 pub mod zobrist;
 
 pub use board::{Position, UndoInfo};
+pub use eval::evaluate;
 pub use fen::FenError;
 pub use movegen::MoveList;
 pub use moves::{parse_uci_move_syntax, Move, ParsedUciMove};
 pub use perft::{divide, perft};
 pub use san::{format_san, parse_san, SanError};
+pub use search::{
+    score_to_mate_moves, SearchInfo, SearchResult, Searcher, INF, MATE_SCORE, MATE_THRESHOLD,
+};
+pub use time::SearchLimits;
+pub use tt::TranspositionTable;
 pub use types::{Bitboard, Color, DrawReason, File, GameStatus, Piece, Rank, Square};
