@@ -1,0 +1,490 @@
+use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+use crate::board::Position;
+use crate::moves::Move;
+use crate::san::format_san;
+use crate::search::{score_to_mate_moves, SearchInfo, Searcher};
+use crate::time::SearchLimits;
+use crate::variant::{ENGINE_AUTHOR, ENGINE_NAME, ENGINE_VERSION, VARIANT_NAME};
+
+const DEFAULT_HASH_MB: usize = 16;
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum MoveNotation {
+    #[default]
+    Uci,
+    San,
+    Both,
+}
+
+/// Runs the Vanguard UCI loop over standard input and standard output.
+pub fn run_stdio() {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut engine = UciEngine::new(stdout);
+    engine.run_loop(stdin.lock());
+}
+
+pub struct UciEngine<W: Write + Send + 'static> {
+    pos: Position,
+    searcher: Option<Searcher>,
+    hash_mb: usize,
+    stop_flag: Arc<AtomicBool>,
+    worker: Option<JoinHandle<Searcher>>,
+    notation: MoveNotation,
+    out: Arc<Mutex<W>>,
+}
+
+impl<W: Write + Send + 'static> UciEngine<W> {
+    pub fn new(writer: W) -> Self {
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let searcher = Searcher::with_stop_flag(DEFAULT_HASH_MB, Arc::clone(&stop_flag));
+        Self {
+            pos: Position::startpos(),
+            searcher: Some(searcher),
+            hash_mb: DEFAULT_HASH_MB,
+            stop_flag,
+            worker: None,
+            notation: MoveNotation::default(),
+            out: Arc::new(Mutex::new(writer)),
+        }
+    }
+
+    /// Runs the command loop until `quit` or EOF, always shutting down any active worker.
+    pub fn run_loop<R: BufRead>(&mut self, mut reader: R) {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match reader.read_line(&mut line) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if !self.handle_line(&line) {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    eprintln!("uci read error: {err}");
+                    break;
+                }
+            }
+        }
+        self.shutdown();
+    }
+
+    /// Stops any active search and joins its worker thread.
+    pub fn shutdown(&mut self) {
+        if let Some(handle) = self.worker.take() {
+            self.stop_flag.store(true, Ordering::SeqCst);
+            match handle.join() {
+                Ok(searcher) => self.searcher = Some(searcher),
+                Err(_) => {
+                    eprintln!("search worker panicked; recreating searcher");
+                    self.searcher = Some(Searcher::with_stop_flag(
+                        self.hash_mb,
+                        Arc::clone(&self.stop_flag),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Handles a single UCI line. Returns `false` on `quit`, `true` otherwise.
+    pub fn handle_line(&mut self, line: &str) -> bool {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return true;
+        }
+        let mut tokens = trimmed.split_whitespace();
+        let Some(cmd) = tokens.next() else {
+            return true;
+        };
+
+        match cmd {
+            "uci" => self.cmd_uci(),
+            "isready" => self.cmd_isready(),
+            "ucinewgame" => self.cmd_ucinewgame(),
+            "setoption" => self.cmd_setoption(tokens),
+            "position" => self.cmd_position(tokens),
+            "go" => self.cmd_go(tokens),
+            "stop" => self.shutdown(),
+            "quit" => {
+                self.shutdown();
+                return false;
+            }
+            other => eprintln!("unknown UCI command: {other}"),
+        }
+        true
+    }
+
+    fn emit(&self, msg: &str) {
+        write_line(&self.out, msg);
+    }
+
+    fn cmd_uci(&self) {
+        let lines = [
+            format!("id name {ENGINE_NAME} {ENGINE_VERSION}"),
+            format!("id author {ENGINE_AUTHOR}"),
+            format!("option name Hash type spin default {DEFAULT_HASH_MB} min 1 max 1024"),
+            "option name Clear Hash type button".to_string(),
+            format!("option name UCI_Variant type combo default {VARIANT_NAME} var {VARIANT_NAME}"),
+            "option name MoveNotation type combo default UCI var UCI var SAN var Both".to_string(),
+            "uciok".to_string(),
+        ];
+        if let Ok(mut guard) = self.out.lock() {
+            for l in &lines {
+                let _ = writeln!(guard, "{l}");
+            }
+            let _ = guard.flush();
+        }
+    }
+
+    fn cmd_isready(&self) {
+        // Must respond immediately even while a search worker is active.
+        self.emit("readyok");
+    }
+
+    fn cmd_ucinewgame(&mut self) {
+        self.shutdown();
+        if let Some(searcher) = &mut self.searcher {
+            searcher.clear();
+        }
+        self.pos = Position::startpos();
+    }
+
+    fn cmd_setoption<'a>(&mut self, mut tokens: impl Iterator<Item = &'a str>) {
+        if tokens.next() != Some("name") {
+            eprintln!("setoption missing 'name'");
+            return;
+        }
+
+        let mut name_parts = Vec::new();
+        let mut value_parts = Vec::new();
+        let mut reading_value = false;
+
+        for tok in tokens {
+            if !reading_value && tok == "value" {
+                reading_value = true;
+            } else if reading_value {
+                value_parts.push(tok);
+            } else {
+                name_parts.push(tok);
+            }
+        }
+
+        if name_parts.is_empty() {
+            eprintln!("setoption missing option name");
+            return;
+        }
+
+        let name = name_parts.join(" ").to_ascii_lowercase();
+        let value = value_parts.join(" ");
+
+        match name.as_str() {
+            "hash" => match value.parse::<usize>() {
+                Ok(mb) if (1..=1024).contains(&mb) => {
+                    self.shutdown();
+                    self.hash_mb = mb;
+                    if let Some(searcher) = &mut self.searcher {
+                        searcher.resize_hash_mb(mb);
+                    }
+                }
+                _ => eprintln!("invalid Hash value: '{value}' (expected 1..=1024)"),
+            },
+            "clear hash" => {
+                self.shutdown();
+                if let Some(searcher) = &mut self.searcher {
+                    searcher.clear();
+                }
+            }
+            "movenotation" => match value.to_ascii_lowercase().as_str() {
+                "uci" => self.notation = MoveNotation::Uci,
+                "san" => self.notation = MoveNotation::San,
+                "both" => self.notation = MoveNotation::Both,
+                _ => eprintln!("invalid MoveNotation value: '{value}' (expected UCI|SAN|Both)"),
+            },
+            "uci_variant" => {
+                if !value.eq_ignore_ascii_case(VARIANT_NAME) {
+                    eprintln!("unsupported UCI_Variant: '{value}' (expected {VARIANT_NAME})");
+                }
+            }
+            other => eprintln!("unknown option: '{other}'"),
+        }
+    }
+
+    fn cmd_position<'a>(&mut self, mut tokens: impl Iterator<Item = &'a str>) {
+        self.shutdown();
+
+        let Some(kind) = tokens.next() else {
+            eprintln!("position missing startpos|fen");
+            return;
+        };
+
+        let mut candidate = match kind {
+            "startpos" => Position::startpos(),
+            "fen" => {
+                let fen_parts: Vec<&str> = tokens.by_ref().take(6).collect();
+                if fen_parts.len() != 6 {
+                    eprintln!("position fen expected 6 fields, got {}", fen_parts.len());
+                    return;
+                }
+                let fen = fen_parts.join(" ");
+                match Position::from_fen(&fen) {
+                    Ok(pos) => pos,
+                    Err(err) => {
+                        eprintln!("invalid FEN '{fen}': {err}");
+                        return;
+                    }
+                }
+            }
+            other => {
+                eprintln!("invalid position specifier: '{other}'");
+                return;
+            }
+        };
+
+        if let Some(next) = tokens.next() {
+            if next != "moves" {
+                eprintln!("expected 'moves' in position command, got '{next}'");
+                return;
+            }
+            for tok in tokens {
+                match candidate.parse_uci_move(tok) {
+                    Ok(mv) => {
+                        candidate.make_move(mv);
+                    }
+                    Err(err) => {
+                        eprintln!("illegal move '{tok}' in position command: {err}");
+                        return;
+                    }
+                }
+            }
+        }
+
+        self.pos = candidate;
+    }
+
+    fn cmd_go<'a>(&mut self, mut tokens: impl Iterator<Item = &'a str>) {
+        self.shutdown();
+
+        let mut limits = SearchLimits::default();
+        while let Some(tok) = tokens.next() {
+            match tok {
+                "infinite" => limits.infinite = true,
+                "depth" => {
+                    if !parse_opt_u32(tok, tokens.next(), &mut limits.max_depth) {
+                        return;
+                    }
+                }
+                "nodes" => {
+                    if !parse_opt_u64(tok, tokens.next(), &mut limits.max_nodes) {
+                        return;
+                    }
+                }
+                "movetime" => {
+                    if !parse_opt_u64(tok, tokens.next(), &mut limits.movetime_ms) {
+                        return;
+                    }
+                }
+                "wtime" => {
+                    if !parse_opt_u64(tok, tokens.next(), &mut limits.wtime_ms) {
+                        return;
+                    }
+                }
+                "btime" => {
+                    if !parse_opt_u64(tok, tokens.next(), &mut limits.btime_ms) {
+                        return;
+                    }
+                }
+                "winc" => {
+                    if !parse_opt_u64(tok, tokens.next(), &mut limits.winc_ms) {
+                        return;
+                    }
+                }
+                "binc" => {
+                    if !parse_opt_u64(tok, tokens.next(), &mut limits.binc_ms) {
+                        return;
+                    }
+                }
+                "movestogo" => {
+                    if !parse_opt_u32(tok, tokens.next(), &mut limits.movestogo) {
+                        return;
+                    }
+                }
+                other => eprintln!("ignoring unsupported go token: '{other}'"),
+            }
+        }
+
+        let Some(mut searcher) = self.searcher.take() else {
+            eprintln!("searcher unavailable");
+            return;
+        };
+
+        self.stop_flag.store(false, Ordering::SeqCst);
+        let pos = self.pos.clone();
+        let notation = self.notation;
+        let out = Arc::clone(&self.out);
+
+        let handle = thread::spawn(move || {
+            let result = searcher.search_with_callback(&pos, &limits, |info| {
+                emit_info(&out, &pos, info, notation);
+            });
+            emit_bestmove(&out, &pos, result.best_move, notation);
+            searcher
+        });
+
+        self.worker = Some(handle);
+    }
+}
+
+impl<W: Write + Send + 'static> Drop for UciEngine<W> {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn write_line<W: Write>(out: &Arc<Mutex<W>>, msg: &str) {
+    if let Ok(mut guard) = out.lock() {
+        let _ = writeln!(guard, "{msg}");
+        let _ = guard.flush();
+    }
+}
+
+fn parse_opt_u32(name: &str, val: Option<&str>, slot: &mut Option<u32>) -> bool {
+    match val.and_then(|s| s.parse::<u32>().ok()) {
+        Some(v) => {
+            *slot = Some(v);
+            true
+        }
+        None => {
+            eprintln!("invalid value for go {name}");
+            false
+        }
+    }
+}
+
+fn parse_opt_u64(name: &str, val: Option<&str>, slot: &mut Option<u64>) -> bool {
+    match val.and_then(|s| s.parse::<u64>().ok()) {
+        Some(v) => {
+            *slot = Some(v);
+            true
+        }
+        None => {
+            eprintln!("invalid value for go {name}");
+            false
+        }
+    }
+}
+
+fn format_score(score: i32) -> String {
+    if let Some(mate) = score_to_mate_moves(score) {
+        format!("mate {mate}")
+    } else {
+        format!("cp {score}")
+    }
+}
+
+fn format_pv_uci(pv: &[Move]) -> String {
+    pv.iter().map(|m| m.to_uci()).collect::<Vec<_>>().join(" ")
+}
+
+fn format_pv_san(pos: &Position, pv: &[Move]) -> String {
+    let mut scratch = pos.clone();
+    let mut parts = Vec::with_capacity(pv.len());
+    for &mv in pv {
+        match format_san(&scratch, mv) {
+            Ok(s) => {
+                parts.push(s);
+                scratch.make_move(mv);
+            }
+            Err(_) => break,
+        }
+    }
+    parts.join(" ")
+}
+
+fn emit_info<W: Write>(
+    out: &Arc<Mutex<W>>,
+    root_pos: &Position,
+    info: &SearchInfo,
+    notation: MoveNotation,
+) {
+    let score = format_score(info.score);
+    let prefix = format!(
+        "info depth {} seldepth {} score {} nodes {} nps {} hashfull {} time {}",
+        info.depth, info.seldepth, score, info.nodes, info.nps, info.hashfull, info.time_ms
+    );
+
+    match notation {
+        MoveNotation::Uci => {
+            let pv = format_pv_uci(&info.pv);
+            if pv.is_empty() {
+                write_line(out, &prefix);
+            } else {
+                write_line(out, &format!("{prefix} pv {pv}"));
+            }
+        }
+        MoveNotation::San => {
+            let pv = format_pv_san(root_pos, &info.pv);
+            if pv.is_empty() {
+                write_line(out, &prefix);
+            } else {
+                write_line(out, &format!("{prefix} pv {pv}"));
+            }
+        }
+        MoveNotation::Both => {
+            let pv_uci = format_pv_uci(&info.pv);
+            let pv_san = format_pv_san(root_pos, &info.pv);
+            if let Ok(mut guard) = out.lock() {
+                if pv_uci.is_empty() {
+                    let _ = writeln!(guard, "{prefix}");
+                } else {
+                    let _ = writeln!(guard, "{prefix} pv {pv_uci}");
+                }
+                if !pv_san.is_empty() {
+                    let _ = writeln!(guard, "info string pv_san {pv_san}");
+                }
+                let _ = guard.flush();
+            }
+        }
+    }
+}
+
+fn emit_bestmove<W: Write>(
+    out: &Arc<Mutex<W>>,
+    root_pos: &Position,
+    best_move: Option<Move>,
+    notation: MoveNotation,
+) {
+    let Some(mv) = best_move else {
+        write_line(out, "bestmove 0000");
+        return;
+    };
+
+    match notation {
+        MoveNotation::Uci => write_line(out, &format!("bestmove {}", mv.to_uci())),
+        MoveNotation::San => match format_san(root_pos, mv) {
+            Ok(san) => write_line(out, &format!("bestmove {san}")),
+            Err(err) => {
+                eprintln!("failed to format bestmove SAN {}: {err}", mv.to_uci());
+                write_line(out, &format!("bestmove {}", mv.to_uci()));
+            }
+        },
+        MoveNotation::Both => {
+            if let Ok(mut guard) = out.lock() {
+                match format_san(root_pos, mv) {
+                    Ok(san) => {
+                        let _ = writeln!(guard, "info string bestmove_san {san}");
+                    }
+                    Err(err) => {
+                        eprintln!("failed to format bestmove SAN {}: {err}", mv.to_uci());
+                    }
+                }
+                let _ = writeln!(guard, "bestmove {}", mv.to_uci());
+                let _ = guard.flush();
+            }
+        }
+    }
+}

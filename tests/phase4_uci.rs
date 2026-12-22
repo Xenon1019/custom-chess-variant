@@ -1,0 +1,150 @@
+use std::io;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use vanguard::{MoveNotation, UciEngine};
+
+#[derive(Clone)]
+struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for SharedBuf {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn wait_for_bestmoves(data: &Arc<Mutex<Vec<u8>>>, expected_count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        let count = {
+            let raw = String::from_utf8(data.lock().unwrap().clone()).unwrap();
+            raw.lines().filter(|l| l.starts_with("bestmove ")).count()
+        };
+        if count >= expected_count {
+            return;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    panic!("timed out waiting for {expected_count} bestmove line(s)");
+}
+
+fn run_session(commands: &[&str]) -> Vec<String> {
+    let buf = SharedBuf(Arc::new(Mutex::new(Vec::new())));
+    let data = Arc::clone(&buf.0);
+    let mut engine = UciEngine::new(buf);
+    let mut bestmoves_seen = 0usize;
+
+    for cmd in commands {
+        let is_go = cmd.starts_with("go ");
+        let keep_going = engine.handle_line(cmd);
+        if is_go {
+            bestmoves_seen += 1;
+            wait_for_bestmoves(&data, bestmoves_seen);
+        }
+        if !keep_going {
+            break;
+        }
+    }
+    engine.shutdown();
+
+    let raw = String::from_utf8(data.lock().unwrap().clone()).unwrap();
+    let lines: Vec<String> = raw.lines().map(ToString::to_string).collect();
+    for line in &lines {
+        assert!(
+            line.starts_with("id ")
+                || line.starts_with("option ")
+                || line == "uciok"
+                || line == "readyok"
+                || line.starts_with("info ")
+                || line.starts_with("bestmove "),
+            "non-UCI stdout line: '{line}'"
+        );
+    }
+    lines
+}
+
+#[test]
+fn uci_handshake_and_options() {
+    let lines = run_session(&["uci", "isready", "quit"]);
+    assert!(lines.iter().any(|l| l.starts_with("id name Vanguard")));
+    assert!(lines.iter().any(|l| l.starts_with("id author ")));
+    assert!(lines.iter().any(|l| l.contains("option name Hash")));
+    assert!(lines.iter().any(|l| l.contains("option name Clear Hash")));
+    assert!(lines.iter().any(|l| l.contains("option name UCI_Variant")));
+    assert!(lines
+        .iter()
+        .any(|l| l.contains("option name MoveNotation")));
+    assert!(lines.iter().any(|l| l == "uciok"));
+    assert!(lines.iter().any(|l| l == "readyok"));
+}
+
+#[test]
+fn uci_move_notation_modes_and_stalemate_suffix() {
+    let promo_fen = "7k/P3P1pp/8/6K1/4b3/8/8/8 w - - 0 1";
+    let stale_fen = "7k/8/5K2/6Q1/8/8/8/8 w - - 0 1";
+
+    // UCI (default)
+    let uci_lines = run_session(&[
+        &format!("position fen {promo_fen}"),
+        "go depth 3",
+        &format!("position fen {stale_fen}"),
+        "go depth 3",
+        "quit",
+    ]);
+    assert!(uci_lines.iter().any(|l| l == "bestmove e7e8q"));
+    assert!(uci_lines.iter().any(|l| l == "bestmove g5g6"));
+
+    // SAN (stalemate must have NO suffix)
+    let san_lines = run_session(&[
+        "setoption name MoveNotation value SAN",
+        &format!("position fen {promo_fen}"),
+        "go depth 3",
+        &format!("position fen {stale_fen}"),
+        "go depth 3",
+        "quit",
+    ]);
+    assert!(san_lines.iter().any(|l| l == "bestmove e8=Q#"));
+    assert!(san_lines.iter().any(|l| l == "bestmove Qg6"));
+
+    // Both
+    let both_lines = run_session(&[
+        "setoption name MoveNotation value Both",
+        &format!("position fen {promo_fen}"),
+        "go depth 3",
+        "quit",
+    ]);
+    assert!(both_lines
+        .iter()
+        .any(|l| l.starts_with("info string pv_san ")));
+    assert!(both_lines
+        .iter()
+        .any(|l| l == "info string bestmove_san e8=Q#"));
+    assert!(both_lines.iter().any(|l| l == "bestmove e7e8q"));
+}
+
+#[test]
+fn uci_position_validation_terminal_and_resilience() {
+    let lines = run_session(&[
+        "unknowncmd foo",
+        "setoption name Hash value 0",
+        "setoption name Hash value 32",
+        "setoption name Clear Hash",
+        "setoption name MoveNotation value invalid",
+        "position fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w KQkq e3 0 1 moves d2d3",
+        "position fen 8/PPPPPPPP/8/8/8/8/8/K6k w - - 0 1 moves a7a8q",
+        "position fen 7k/6Q1/5K2/8/8/8/8/8 b - - 0 1",
+        "go depth 3",
+        "ucinewgame",
+        "isready",
+        "quit",
+    ]);
+    assert!(lines.iter().any(|l| l == "bestmove 0000"));
+    assert_eq!(lines.last().map(String::as_str), Some("readyok"));
+    assert_eq!(MoveNotation::default(), MoveNotation::Uci);
+}

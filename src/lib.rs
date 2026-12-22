@@ -11,6 +11,7 @@ pub mod search;
 pub mod time;
 pub mod tt;
 pub mod types;
+pub mod uci;
 pub mod variant;
 pub mod zobrist;
 
@@ -27,3 +28,4 @@ pub use search::{
 pub use time::SearchLimits;
 pub use tt::TranspositionTable;
 pub use types::{Bitboard, Color, DrawReason, File, GameStatus, Piece, Rank, Square};
+pub use uci::{MoveNotation, UciEngine};
