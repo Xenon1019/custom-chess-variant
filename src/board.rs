@@ -1,7 +1,8 @@
 use crate::attacks;
+use crate::movegen::{self, MoveList};
 use crate::moves::Move;
-use crate::types::{Bitboard, Color, File, Piece, Rank, Square};
-use crate::variant::STARTPOS_FEN;
+use crate::types::{Bitboard, Color, DrawReason, File, GameStatus, Piece, Rank, Square};
+use crate::variant::{self, STARTPOS_FEN};
 use crate::zobrist;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -285,6 +286,58 @@ impl Position {
             }
             _ => false,
         }
+    }
+
+    /// Clones board state without copying the full repetition history (for `&self` queries).
+    #[inline]
+    pub(crate) fn clone_board_only(&self) -> Position {
+        Position {
+            pieces: self.pieces,
+            colors: self.colors,
+            mailbox: self.mailbox,
+            side_to_move: self.side_to_move,
+            halfmove_clock: self.halfmove_clock,
+            fullmove_number: self.fullmove_number,
+            hash: self.hash,
+            history: Vec::with_capacity(1),
+        }
+    }
+
+    pub fn legal_moves(&self) -> MoveList {
+        let mut copy = self.clone_board_only();
+        let mut list = MoveList::new();
+        movegen::generate_legal_moves(&mut copy, &mut list);
+        list
+    }
+
+    pub fn has_legal_moves(&self) -> bool {
+        let mut copy = self.clone_board_only();
+        movegen::has_legal_moves(&mut copy)
+    }
+
+    pub fn parse_uci_move(&self, s: &str) -> Result<Move, String> {
+        movegen::resolve_uci_move(self, s)
+    }
+
+    /// Evaluates terminal/draw status.
+    /// Checkmate and stalemate (both loss in Vanguard) always take priority over draw rules.
+    pub fn game_status(&self) -> GameStatus {
+        if !self.has_legal_moves() {
+            return variant::status_when_no_legal_moves(
+                self.side_to_move,
+                self.is_in_check(self.side_to_move),
+            );
+        }
+        if self.is_fifty_move_draw() {
+            return GameStatus::Draw(DrawReason::FiftyMoveRule);
+        }
+        if self.is_threefold_repetition() {
+            return GameStatus::Draw(DrawReason::ThreefoldRepetition);
+        }
+        if self.is_insufficient_material() {
+            return GameStatus::Draw(DrawReason::InsufficientMaterial);
+        }
+        GameStatus::Ongoing
     }
 
     pub fn to_ascii_diagram(&self) -> String {

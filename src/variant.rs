@@ -1,4 +1,4 @@
-use crate::types::{File, Piece};
+use crate::types::{Color, File, GameStatus, Piece, Rank};
 
 pub const ENGINE_NAME: &str = "Vanguard";
 pub const ENGINE_VERSION: &str = "0.1.0";
@@ -48,5 +48,40 @@ pub fn resolve_uci_promotion(
         Some(Piece::King) => Err("promotion to king is illegal"),
         Some(Piece::Pawn) => Err("promotion to pawn is illegal"),
         Some(_) => Err("promotion piece does not match destination file"),
+    }
+}
+
+/// Forward rank step for pawns: `+1` for White, `-1` for Black (no double push).
+#[inline]
+pub const fn pawn_push_direction(color: Color) -> i8 {
+    match color {
+        Color::White => 1,
+        Color::Black => -1,
+    }
+}
+
+/// Back rank on which a pawn of `color` promotes.
+#[inline]
+pub const fn pawn_promotion_rank(color: Color) -> Rank {
+    match color {
+        Color::White => Rank::R8,
+        Color::Black => Rank::R1,
+    }
+}
+
+/// Per-pawn mandatory capture rule (pseudo-legal trigger): a pawn may push only if it attacks no enemy piece.
+#[inline]
+pub const fn pawn_can_push(has_pseudo_legal_capture: bool) -> bool {
+    !has_pseudo_legal_capture
+}
+
+/// Terminal game status when `side_to_move` has no legal moves (stalemate also loses in Vanguard).
+#[inline]
+pub const fn status_when_no_legal_moves(side_to_move: Color, in_check: bool) -> GameStatus {
+    let winner = side_to_move.opposite();
+    if in_check {
+        GameStatus::Checkmate { winner }
+    } else {
+        GameStatus::Stalemate { winner }
     }
 }

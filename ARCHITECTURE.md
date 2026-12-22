@@ -10,4 +10,6 @@ Design decisions only. Variant rules live in [AGENTS.md](AGENTS.md).
   - `KNIGHT_ATTACKERS_TO[64]` for check/attack detection (`knight_attackers_to(target, occ)`).
 - **Sliding Attacks**: Precomputed 8-direction rays with `lsb`/`msb` blocker masking behind `bishop_attacks` / `rook_attacks` / `queen_attacks`. Magic bitboards can replace the internals later with no API change.
 - **Move Encoding**: Compact `u16` — `from` (bits 0..6), `to` (bits 6..12), `is_capture` (12), `is_promo` (13), `promo_piece` (14..15: `0=N, 1=B, 2=R, 3=Q`).
+- **Move Generation & Legality**: Fixed-capacity stack `MoveList` (`MAX_MOVES = 256`) in `src/movegen.rs`. Legality uses full `make_move`/`unmake_move` + `is_in_check` rather than standard-chess pin masks so discovered and blocked orthogonal 2-then-1 knight checks are always exact.
+- **SAN & Perft**: `src/san.rs` exposes `format_san()`/`parse_san()` (plus `Position` methods) derived strictly from legal moves (blocked knights never disambiguate; stalemate emits no suffix). `src/perft.rs` provides `perft`/`divide` (with `examples/perft.rs` CLI), cross-checked against independent `tools/perft_oracle.py`.
 - **Hashing**: Deterministic SplitMix64 `const fn` Zobrist keys (`piece[2][6][64]` + `side_to_move`). No castling or EP keys.
