@@ -8,6 +8,7 @@ export type WorkerRequest =
       uciMoves: string[];
       limits: SearchLimits;
       evalMode: EvalMode;
+      multiPv?: number;
     }
   | {
       type: 'clearHash';

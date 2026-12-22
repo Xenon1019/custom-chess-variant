@@ -94,6 +94,7 @@ function createMockAdapter(overrides: Partial<EngineAdapter> = {}) {
         opts.onInfo({
           depth: 6,
           seldepth: 9,
+          multipv: 1,
           scoreCp: 45,
           mateMoves: null,
           nodes: 12000,
@@ -115,6 +116,15 @@ function createMockAdapter(overrides: Partial<EngineAdapter> = {}) {
         timeMs: 120,
         pvUci: ['d2d3', 'd7d6'],
         pvSan: ['d3', 'd6'],
+        pvLines: [
+          {
+            multipv: 1,
+            scoreCp: 45,
+            mateMoves: null,
+            pvUci: ['d2d3', 'd7d6'],
+            pvSan: ['d3', 'd6'],
+          },
+        ],
       });
     },
   );
@@ -848,5 +858,145 @@ describe('App (Phase G3)', () => {
     expect(container.querySelector('[data-premove]')).not.toBeInTheDocument();
     expect(within(moveHistory).queryByRole('button', { name: /d5/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('streams MultiPV lines anchored to line 1, renders ranked arrows, plays clicked line, persists count, and resets play_ai to 1', async () => {
+    const capturedOpts: SearchOptions[] = [];
+    const startSearch = vi.fn((opts: SearchOptions): Promise<SearchResult | null> => {
+      capturedOpts.push(opts);
+      if (opts.onInfo && (opts.multiPv ?? 1) >= 3) {
+        opts.onInfo({
+          depth: 5,
+          seldepth: 8,
+          multipv: 1,
+          scoreCp: 60,
+          mateMoves: null,
+          nodes: 5000,
+          timeMs: 50,
+          nps: 100000,
+          hashfull: 2,
+          pvUci: ['d2d3', 'd7d6'],
+          pvSan: ['d3', 'd6'],
+        });
+        opts.onInfo({
+          depth: 5,
+          seldepth: 8,
+          multipv: 2,
+          scoreCp: -10,
+          mateMoves: null,
+          nodes: 5000,
+          timeMs: 50,
+          nps: 100000,
+          hashfull: 2,
+          pvUci: ['e2e3', 'e7e6'],
+          pvSan: ['e3', 'e6'],
+        });
+        opts.onInfo({
+          depth: 5,
+          seldepth: 8,
+          multipv: 3,
+          scoreCp: -90,
+          mateMoves: null,
+          nodes: 5000,
+          timeMs: 50,
+          nps: 100000,
+          hashfull: 2,
+          pvUci: ['c2c3', 'c7c6'],
+          pvSan: ['c3', 'c6'],
+        });
+        return new Promise<SearchResult | null>(() => {});
+      }
+      return new Promise<SearchResult | null>(() => {});
+    });
+
+    const { unmount } = (() => {
+      const mock = createMockAdapter({
+        startSearch,
+        inspectPosition: (fen, moves) => {
+          const snap = makeSnapshot(fen, moves);
+          if (moves.length === 0) {
+            snap.legalMoves.push(
+              { uci: 'e2e3', san: 'e3', from: 12, to: 20, isCapture: false, isPromo: false, promoPiece: null },
+              { uci: 'c2c3', san: 'c3', from: 10, to: 18, isCapture: false, isPromo: false, promoPiece: null },
+            );
+          }
+          return snap;
+        },
+      });
+      const rendered = render(<App adapter={mock.adapter} />);
+      return { unmount: rendered.unmount };
+    })();
+
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    // Enter Analysis Mode -> default MultiPV=3.
+    fireEvent.click(screen.getByRole('button', { name: 'Analysis' }));
+    await waitFor(() => {
+      expect(startSearch).toHaveBeenCalled();
+      expect(document.querySelectorAll('[data-pv-rank]')).toHaveLength(3);
+    });
+    expect(capturedOpts[0].multiPv).toBe(3);
+
+    // Header evaluation and EvalBar stay anchored to line 1 (+0.60 / +0.6), NOT line 3 (-0.90).
+    const analysisPanel = screen.getByLabelText('Engine analysis');
+    expect(analysisPanel.querySelector('span.text-base')).toHaveTextContent('+0.60');
+    expect(screen.getAllByRole('meter')[0]).toHaveAttribute('aria-label', 'Evaluation +0.6');
+
+    // All 3 ranked arrows render on the board.
+    expect(document.querySelector('[data-arrow-rank="1"]')).toBeInTheDocument();
+    expect(document.querySelector('[data-arrow-rank="2"]')).toBeInTheDocument();
+    expect(document.querySelector('[data-arrow-rank="3"]')).toBeInTheDocument();
+
+    // Change Lines selector to 2 -> restarts analysis with multiPv: 2 and persists.
+    fireEvent.click(within(analysisPanel).getByRole('button', { name: '2' }));
+    await waitFor(() => {
+      expect(capturedOpts[capturedOpts.length - 1].multiPv).toBe(2);
+    });
+    expect(JSON.parse(window.localStorage.getItem('vanguard.gui.settings.v1')!).analysisMultiPv).toBe(2);
+
+    // Remount and confirm persisted count of 2.
+    unmount();
+    const mock2 = createMockAdapter({
+      startSearch,
+      inspectPosition: (fen, moves) => {
+        const snap = makeSnapshot(fen, moves);
+        if (moves.length === 0) {
+          snap.legalMoves.push(
+            { uci: 'e2e3', san: 'e3', from: 12, to: 20, isCapture: false, isPromo: false, promoPiece: null },
+            { uci: 'c2c3', san: 'c3', from: 10, to: 18, isCapture: false, isPromo: false, promoPiece: null },
+          );
+        }
+        return snap;
+      },
+    });
+    render(<App adapter={mock2.adapter} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText('Engine analysis')).toBeInTheDocument();
+    });
+    expect(within(screen.getByLabelText('Engine analysis')).getByRole('button', { name: '2' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Switch to 3 lines, hover & click line 2 (e2e3) -> highlights arrow 2 then plays e2e3 into move history.
+    fireEvent.click(within(screen.getByLabelText('Engine analysis')).getByRole('button', { name: '3' }));
+    await waitFor(() => {
+      expect(document.querySelector('[data-pv-rank="2"]')).toBeInTheDocument();
+    });
+    fireEvent.mouseEnter(document.querySelector('[data-pv-rank="2"]')!);
+    expect(document.querySelector('[data-arrow-rank="2"]')).toHaveAttribute('opacity', '0.92');
+    expect(document.querySelector('[data-arrow-rank="1"]')).toHaveAttribute('opacity', '0.45');
+    fireEvent.mouseLeave(document.querySelector('[data-pv-rank="2"]')!);
+    fireEvent.click(document.querySelector('[data-pv-rank="2"]')!);
+    await waitFor(() => {
+      expect(within(screen.getByLabelText('Move history')).getByRole('button', { name: 'e2e3' })).toBeInTheDocument();
+    });
+
+    // Switch to Play vs Vanguard -> startSearch receives multiPv: 1.
+    const callsBeforePlay = capturedOpts.length;
+    fireEvent.click(screen.getByRole('button', { name: 'Play vs Vanguard' }));
+    await waitFor(() => {
+      expect(capturedOpts.length).toBeGreaterThan(callsBeforePlay);
+    });
+    expect(capturedOpts[capturedOpts.length - 1].multiPv).toBe(1);
   });
 });

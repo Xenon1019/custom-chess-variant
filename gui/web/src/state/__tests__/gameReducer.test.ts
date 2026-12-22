@@ -234,4 +234,27 @@ describe('gameReducer', () => {
     state = gameReducer(state, { type: 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY' });
     expect(state.flipped).toBe(true);
   });
+
+  it('clamps SET_ANALYSIS_MULTI_PV and hydrates initial analysisMultiPv setting', () => {
+    const hydrated = createInitialGameState(START_FEN, {
+      version: 1,
+      analysisMultiPv: 9,
+    });
+    expect(hydrated.analysisMultiPv).toBe(5);
+
+    let state = createInitialGameState(START_FEN);
+    expect(state.analysisMultiPv).toBe(3);
+
+    state = gameReducer(state, { type: 'SET_ANALYSIS_MULTI_PV', count: 0 });
+    expect(state.analysisMultiPv).toBe(1);
+
+    state = gameReducer(state, { type: 'SET_ANALYSIS_MULTI_PV', count: 9 });
+    expect(state.analysisMultiPv).toBe(5);
+
+    state = gameReducer(state, { type: 'SET_ANALYSIS_MULTI_PV', count: Number.NaN });
+    expect(state.analysisMultiPv).toBe(3);
+
+    const sameRef = gameReducer(state, { type: 'SET_ANALYSIS_MULTI_PV', count: 3 });
+    expect(sameRef).toBe(state);
+  });
 });

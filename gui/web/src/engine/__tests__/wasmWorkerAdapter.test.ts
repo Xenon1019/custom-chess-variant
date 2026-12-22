@@ -53,16 +53,19 @@ describe('WasmWorkerAdapter', () => {
       uciMoves: [],
       limits: { maxDepth: 4 },
       evalMode: 'nnue',
+      multiPv: 3,
       onInfo,
     });
 
     const req = workers[0].posted[0];
     expect(req.type).toBe('search');
     if (req.type !== 'search') return;
+    expect(req.multiPv).toBe(3);
 
     const fakeInfo: SearchInfo = {
       depth: 2,
       seldepth: 3,
+      multipv: 1,
       scoreCp: 40,
       mateMoves: null,
       nodes: 100,
@@ -91,6 +94,15 @@ describe('WasmWorkerAdapter', () => {
       timeMs: 12,
       pvUci: ['d2d3'],
       pvSan: ['d3'],
+      pvLines: [
+        {
+          multipv: 1,
+          scoreCp: 40,
+          mateMoves: null,
+          pvUci: ['d2d3'],
+          pvSan: ['d3'],
+        },
+      ],
     };
     workers[0].emit({ type: 'result', requestId: req.requestId, result: fakeResult });
     await expect(promise).resolves.toEqual(fakeResult);

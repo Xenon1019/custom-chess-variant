@@ -49,11 +49,11 @@ Specification: [SPEC.md](SPEC.md) · Architecture: [ARCHITECTURE.md](ARCHITECTUR
 - [x] Pass-and-Play auto-flip toggle (`gameReducer.ts`, `persistence.ts`, `GameSettingsPanel.tsx`)
 - [x] Premoves in Play vs Vanguard (`Board.tsx`, `boardThemes.ts`, `App.tsx`, validated via `vanguard-wasm` `legalMoves`)
 - [x] PWA "Update available — Reload" prompt (`gui/web/src/hooks/usePwaUpdate.ts`, `App.tsx`)
+- [x] `MultiPV` analysis lines UI (`1..5` lines selector, White-anchored eval bar, ranked board arrows, hover highlight, click-to-play, persisted count; `gui/wasm/`, `gui/web/src/{engine,state,hooks,components}/`)
 
 ## Deferred GUI Backlog (Post-v1)
 
 - Engine vs Engine mode (e.g., NNUE vs HCE)
 - Visual Board Editor
-- `MultiPV` analysis lines UI (once `MultiPV` lands in core `vanguard`)
 - Nested variation trees
 - Native PC `EngineAdapter` backend (local bridge or Tauri v2)

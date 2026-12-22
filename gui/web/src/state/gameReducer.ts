@@ -1,8 +1,11 @@
 import type { ColorCode, SearchLimits } from '../engine';
 import type { BoardThemeId } from '../theme/boardThemes';
 import {
+  DEFAULT_ANALYSIS_MULTI_PV,
   DEFAULT_ENGINE_CONFIG,
   DEFAULT_TIME_CONTROL,
+  MAX_ANALYSIS_MULTI_PV,
+  MIN_ANALYSIS_MULTI_PV,
   type ClockTimes,
   type EngineConfig,
   type GameMode,
@@ -44,6 +47,7 @@ export type GameAction =
   | { type: 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY' }
   | { type: 'UPDATE_ENGINE_CONFIG'; patch: Partial<EngineConfig> }
   | { type: 'UPDATE_TIME_CONTROL'; timeControl: TimeControlConfig }
+  | { type: 'SET_ANALYSIS_MULTI_PV'; count: number }
   | { type: 'TOGGLE_ANALYSIS' }
   | { type: 'SET_ANALYSIS_RUNNING'; running: boolean }
   | {
@@ -70,6 +74,13 @@ export function clampMovetimeMs(ms: number): number {
     return 1000;
   }
   return Math.max(50, Math.min(10000, Math.round(ms)));
+}
+
+export function clampAnalysisMultiPv(count: number): number {
+  if (!Number.isFinite(count)) {
+    return DEFAULT_ANALYSIS_MULTI_PV;
+  }
+  return Math.max(MIN_ANALYSIS_MULTI_PV, Math.min(MAX_ANALYSIS_MULTI_PV, Math.round(count)));
 }
 
 export function createInitialGameState(
@@ -102,6 +113,9 @@ export function createInitialGameState(
     themeId: initialSettings?.themeId ?? 'slate',
     soundMuted: initialSettings?.soundMuted ?? false,
     autoFlipPassAndPlay: initialSettings?.autoFlipPassAndPlay ?? false,
+    analysisMultiPv: clampAnalysisMultiPv(
+      initialSettings?.analysisMultiPv ?? DEFAULT_ANALYSIS_MULTI_PV,
+    ),
     analysisRunning: false,
     terminationOverride: null,
     restoredClockTimes: null,
@@ -368,6 +382,13 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
 
     case 'UPDATE_TIME_CONTROL':
       return { ...state, timeControl: action.timeControl };
+
+    case 'SET_ANALYSIS_MULTI_PV': {
+      const clamped = clampAnalysisMultiPv(action.count);
+      return state.analysisMultiPv === clamped
+        ? state
+        : { ...state, analysisMultiPv: clamped };
+    }
 
     case 'TOGGLE_ANALYSIS':
       return { ...state, analysisRunning: !state.analysisRunning };

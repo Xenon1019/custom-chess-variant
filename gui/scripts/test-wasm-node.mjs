@@ -68,6 +68,35 @@ assert.ok(depthRes.bestMoveUci);
 assert.ok(depthRes.bestMoveSan);
 assert.ok(streamed.length >= 3);
 assert.equal(streamed[streamed.length - 1].depth, 3);
+assert.equal(streamed[streamed.length - 1].multipv, 1);
+assert.equal(depthRes.pvLines.length, 1);
+assert.equal(depthRes.pvLines[0].multipv, 1);
+
+// MultiPV=3 returns 3 distinct ranked lines and streams info.multipv values.
+const multiInfos = [];
+const multiRes = searcher.search(
+  startFen,
+  [],
+  { maxDepth: 2 },
+  true,
+  (info) => multiInfos.push(info),
+  3
+);
+assert.equal(multiRes.pvLines.length, 3);
+assert.deepEqual(
+  multiRes.pvLines.map((l) => l.multipv),
+  [1, 2, 3]
+);
+assert.equal(new Set(multiRes.pvLines.map((l) => l.pvUci[0])).size, 3);
+assert.deepEqual(
+  multiInfos.filter((i) => i.depth === 2).map((i) => i.multipv),
+  [1, 2, 3]
+);
+
+// 5-arg call stays backwards-compatible and resets MultiPV back to 1.
+const resetRes = searcher.search(startFen, [], { maxDepth: 2 }, true, null);
+assert.equal(resetRes.pvLines.length, 1);
+assert.equal(resetRes.pvLines[0].multipv, 1);
 
 // Real clock path (js_sys::Date::now) under movetimeMs without panicking.
 const timedRes = searcher.search(

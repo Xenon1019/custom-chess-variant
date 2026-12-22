@@ -33,7 +33,7 @@ Design specification for the cross-platform Vanguard GUI. Canonical variant rule
 
 1. **Play vs Vanguard**: Side selection (White / Black / Random), optional chess clocks (`Unlimited`, `3+2`, `5+0`, `10+5`, custom), engine strength presets (`Fast` / `Medium` / `Strong`), manual Depth / Movetime controls, and `NNUE` / `HCE` toggle.
 2. **Pass-and-Play**: Local 2-player game on PC or phone with optional chess clocks.
-3. **Analysis Mode**: Live eval bar, best-move arrow, single-PV line (UI structured to accommodate `MultiPV` once added to core `vanguard`), and FEN import/export.
+3. **Analysis Mode**: Live eval bar, `MultiPV` lines (`1..5` selector, persisted, anchored to line 1), ranked board arrows with hover highlight, click-to-play first PV move, and FEN import/export.
 
 ## Board UX, Variant Handling & Controls
 
@@ -52,7 +52,6 @@ Design specification for the cross-platform Vanguard GUI. Canonical variant rule
 
 - Engine vs Engine mode
 - Visual Board Editor
-- `MultiPV` engine support (until added to core `vanguard`)
 - Nested variation trees
 - Native PC bridge / Tauri v2 wrapper
 

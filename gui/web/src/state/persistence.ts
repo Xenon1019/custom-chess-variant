@@ -1,6 +1,6 @@
 import type { ColorCode, EngineAdapter } from '../engine';
 import type { BoardThemeId } from '../theme/boardThemes';
-import { clampDepth, clampMovetimeMs } from './gameReducer';
+import { clampAnalysisMultiPv, clampDepth, clampMovetimeMs } from './gameReducer';
 import {
   TIME_CONTROL_PRESETS,
   type ClockTimes,
@@ -24,6 +24,7 @@ export interface PersistedSettingsV1 {
   notation: NotationMode;
   soundMuted: boolean;
   autoFlipPassAndPlay?: boolean;
+  analysisMultiPv?: number;
   engineConfig: EngineConfig;
   timeControl: TimeControlConfig;
   sideChoice: SideChoice;
@@ -271,6 +272,9 @@ export function loadPersistedSettings(
   }
   if (typeof parsed.autoFlipPassAndPlay === 'boolean') {
     out.autoFlipPassAndPlay = parsed.autoFlipPassAndPlay;
+  }
+  if (typeof parsed.analysisMultiPv === 'number' && Number.isFinite(parsed.analysisMultiPv)) {
+    out.analysisMultiPv = clampAnalysisMultiPv(parsed.analysisMultiPv);
   }
   if (
     typeof parsed.sideChoice === 'string' &&

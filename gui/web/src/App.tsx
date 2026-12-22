@@ -74,6 +74,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   const [newGameOpen, setNewGameOpen] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileTab>('moves');
   const [premove, setPremove] = useState<{ from: number; to: number } | null>(null);
+  const [hoveredPvRank, setHoveredPvRank] = useState<number | null>(null);
   const pwaUpdate = usePwaUpdate();
 
   const [state, dispatch] = useReducer(gameReducer, undefined, () =>
@@ -270,6 +271,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       notation: state.notation,
       soundMuted: state.soundMuted,
       autoFlipPassAndPlay: state.autoFlipPassAndPlay,
+      analysisMultiPv: state.analysisMultiPv,
       engineConfig: state.engineConfig,
       timeControl: state.timeControl,
       sideChoice: state.sideChoice,
@@ -280,6 +282,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     state.notation,
     state.soundMuted,
     state.autoFlipPassAndPlay,
+    state.analysisMultiPv,
     state.engineConfig,
     state.timeControl,
     state.sideChoice,
@@ -414,12 +417,25 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     humanColor: state.humanColor,
     engineConfig: state.engineConfig,
     timeControl: state.timeControl,
+    analysisMultiPv: state.analysisMultiPv,
     analysisRunning: state.analysisRunning,
     isTerminal: isLiveTerminal,
     getClockTimes: getClockRemainingTimes,
     onEngineMove: handleEngineMove,
   });
   cancelSearchRef.current = engine.cancelNow;
+
+  useEffect(() => {
+    setHoveredPvRank(null);
+  }, [
+    state.gameSessionId,
+    state.mode,
+    state.startFen,
+    state.viewPly,
+    state.moves.length,
+    state.analysisMultiPv,
+    state.engineConfig.evalMode,
+  ]);
 
   const handleHumanMove = useCallback(
     (uci: string) => {
@@ -586,7 +602,10 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   useKeyboardShortcuts({
     mode: state.mode,
     modalOpen: rulesOpen || newGameOpen,
-    canToggleAnalysis: displayedOutcome.kind === 'ongoing',
+    canToggleAnalysis:
+      state.mode === 'analysis'
+        ? viewSnapshot?.status.kind === 'ongoing'
+        : displayedOutcome.kind === 'ongoing',
     onStepBack: useCallback(() => handleStepPly(-1), [handleStepPly]),
     onStepForward: useCallback(() => handleStepPly(1), [handleStepPly]),
     onJumpStart: handleJumpStart,
@@ -902,6 +921,8 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                     themeId={state.themeId}
                     lastMove={lastMove}
                     bestMoveArrow={isAnalysisMode ? engine.bestMoveArrow : null}
+                    analysisArrows={isAnalysisMode ? engine.analysisArrows : undefined}
+                    highlightedArrowRank={isAnalysisMode ? hoveredPvRank : null}
                     interactive={boardInteractive}
                     premoveColor={premoveColor}
                     premove={premove}
@@ -1084,16 +1105,26 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               running={state.analysisRunning}
               evalMode={state.engineConfig.evalMode}
               notation={state.notation}
+              multiPv={state.analysisMultiPv}
               whiteScoreCp={engine.whiteScoreCp}
               whiteMateMoves={engine.whiteMateMoves}
               pvLines={engine.pvLines}
               stats={engine.analysisStats}
               terminalStatus={viewSnapshot?.status ?? { kind: 'ongoing' }}
               error={engine.searchError}
+              hoveredRank={hoveredPvRank}
               onToggleRunning={() => dispatch({ type: 'TOGGLE_ANALYSIS' })}
               onChangeEvalMode={(evalMode) =>
                 dispatch({ type: 'UPDATE_ENGINE_CONFIG', patch: { evalMode } })
               }
+              onChangeMultiPv={(count) =>
+                dispatch({ type: 'SET_ANALYSIS_MULTI_PV', count })
+              }
+              onHoverLine={setHoveredPvRank}
+              onPlayMove={(uci) => {
+                setHoveredPvRank(null);
+                handleHumanMove(uci);
+              }}
             />
           )}
 

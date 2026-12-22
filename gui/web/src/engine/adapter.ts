@@ -12,6 +12,7 @@ export interface SearchOptions {
   uciMoves: string[];
   limits: SearchLimits;
   evalMode: EvalMode;
+  multiPv?: number;
   onInfo?: (info: SearchInfo) => void;
 }
 

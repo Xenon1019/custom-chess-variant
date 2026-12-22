@@ -58,12 +58,21 @@ export interface SearchLimits {
 export interface SearchInfo {
   depth: number;
   seldepth: number;
+  multipv: number;
   scoreCp: number;
   mateMoves: number | null;
   nodes: number;
   timeMs: number;
   nps: number;
   hashfull: number;
+  pvUci: string[];
+  pvSan: string[];
+}
+
+export interface SearchPvLine {
+  multipv: number;
+  scoreCp: number;
+  mateMoves: number | null;
   pvUci: string[];
   pvSan: string[];
 }
@@ -79,6 +88,7 @@ export interface SearchResult {
   timeMs: number;
   pvUci: string[];
   pvSan: string[];
+  pvLines?: SearchPvLine[];
 }
 
 export interface PvLine {

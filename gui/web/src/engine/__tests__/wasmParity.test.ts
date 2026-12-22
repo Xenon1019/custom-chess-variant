@@ -110,11 +110,31 @@ describe('vanguard-wasm parity', () => {
     ) as SearchResult;
     expect(res.depth).toBe(3);
     expect(res.bestMoveUci).toBeTruthy();
+    expect(res.pvLines).toHaveLength(1);
+    expect(res.pvLines?.[0].multipv).toBe(1);
     expect(infos.length).toBeGreaterThanOrEqual(3);
+    expect(infos[infos.length - 1].multipv).toBe(1);
 
-    const timed = searcher.search(startFen, [], { movetimeMs: 40 }, false, null) as SearchResult;
+    const multiInfos: SearchInfo[] = [];
+    const multiRes = searcher.search(
+      startFen,
+      [],
+      { maxDepth: 2 },
+      true,
+      (info: SearchInfo) => multiInfos.push(info),
+      3,
+    ) as SearchResult;
+    expect(multiRes.pvLines).toHaveLength(3);
+    expect(multiRes.pvLines?.map((l) => l.multipv)).toEqual([1, 2, 3]);
+    expect(new Set(multiRes.pvLines?.map((l) => l.pvUci[0])).size).toBe(3);
+    expect(multiInfos.filter((i) => i.depth === 2).map((i) => i.multipv)).toEqual([1, 2, 3]);
+
+    // Subsequent single-PV call resets MultiPV cleanly back to 1.
+    const timed = searcher.search(startFen, [], { movetimeMs: 40 }, false, null, 1) as SearchResult;
     expect(timed.bestMoveUci).toBeTruthy();
     expect(timed.nodes).toBeGreaterThan(0);
+    expect(timed.pvLines).toHaveLength(1);
+    expect(timed.pvLines?.[0].multipv).toBe(1);
 
     searcher.clearHash();
     searcher.free();

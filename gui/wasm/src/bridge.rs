@@ -75,9 +75,20 @@ pub struct SearchLimitsDto {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PvLineDto {
+    pub multipv: u32,
+    pub score_cp: i32,
+    pub mate_moves: Option<i32>,
+    pub pv_uci: Vec<String>,
+    pub pv_san: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SearchInfoDto {
     pub depth: u32,
     pub seldepth: u32,
+    pub multipv: u32,
     pub score_cp: i32,
     pub mate_moves: Option<i32>,
     pub nodes: u64,
@@ -101,6 +112,7 @@ pub struct SearchResultDto {
     pub time_ms: u64,
     pub pv_uci: Vec<String>,
     pub pv_san: Vec<String>,
+    pub pv_lines: Vec<PvLineDto>,
 }
 
 #[inline]
@@ -315,6 +327,11 @@ impl SearchEngine {
         });
     }
 
+    pub fn set_multi_pv(&mut self, count: usize) {
+        self.searcher.set_multi_pv(count);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn search<F>(
         &mut self,
         start_fen: &str,
@@ -322,12 +339,15 @@ impl SearchEngine {
         limits_dto: &SearchLimitsDto,
         use_nnue: bool,
         clock_ms: Option<ClockFn>,
+        multi_pv: usize,
         mut on_info: F,
     ) -> Result<SearchResultDto, String>
     where
         F: FnMut(&SearchInfoDto),
     {
         let pos = replay_position_board(start_fen, uci_moves)?;
+        self.set_eval_mode(use_nnue);
+        self.set_multi_pv(multi_pv.max(1));
         match pos.game_status() {
             GameStatus::Ongoing => {}
             GameStatus::Draw(_) => {
@@ -342,6 +362,7 @@ impl SearchEngine {
                     time_ms: 0,
                     pv_uci: Vec::new(),
                     pv_san: Vec::new(),
+                    pv_lines: Vec::new(),
                 });
             }
             GameStatus::Checkmate { .. } | GameStatus::Stalemate { .. } => {
@@ -357,10 +378,10 @@ impl SearchEngine {
                     time_ms: 0,
                     pv_uci: Vec::new(),
                     pv_san: Vec::new(),
+                    pv_lines: Vec::new(),
                 });
             }
         }
-        self.set_eval_mode(use_nnue);
 
         let limits = SearchLimits {
             max_depth: limits_dto.max_depth,
@@ -380,6 +401,7 @@ impl SearchEngine {
             let dto = SearchInfoDto {
                 depth: info.depth,
                 seldepth: info.seldepth,
+                multipv: info.multipv,
                 score_cp: info.score,
                 mate_moves: score_to_mate_moves(info.score),
                 nodes: info.nodes,
@@ -394,7 +416,25 @@ impl SearchEngine {
 
         let best_move_uci = result.best_move.map(Move::to_uci);
         let best_move_san = result.best_move.and_then(|mv| format_san(&pos, mv).ok());
-        let (pv_uci, pv_san) = format_pv(&pos, &result.pv);
+        let pv_lines: Vec<PvLineDto> = result
+            .pv_lines
+            .iter()
+            .map(|line| {
+                let (pv_uci, pv_san) = format_pv(&pos, &line.pv);
+                PvLineDto {
+                    multipv: line.multipv,
+                    score_cp: line.score,
+                    mate_moves: score_to_mate_moves(line.score),
+                    pv_uci,
+                    pv_san,
+                }
+            })
+            .collect();
+        let (pv_uci, pv_san) = if let Some(first) = pv_lines.first() {
+            (first.pv_uci.clone(), first.pv_san.clone())
+        } else {
+            format_pv(&pos, &result.pv)
+        };
 
         Ok(SearchResultDto {
             best_move_uci,
@@ -407,6 +447,7 @@ impl SearchEngine {
             time_ms: result.time_ms,
             pv_uci,
             pv_san,
+            pv_lines,
         })
     }
 }

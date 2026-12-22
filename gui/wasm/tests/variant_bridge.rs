@@ -192,6 +192,7 @@ fn search_engine_streams_pv_uses_clock_and_toggles_eval_mode() {
             },
             true,
             Some(clock),
+            1,
             |info| infos.push(info.clone()),
         )
         .unwrap();
@@ -200,8 +201,11 @@ fn search_engine_streams_pv_uses_clock_and_toggles_eval_mode() {
     assert!(res.best_move_uci.is_some());
     assert!(res.best_move_san.is_some());
     assert_eq!(res.pv_uci.len(), res.pv_san.len());
+    assert_eq!(res.pv_lines.len(), 1);
+    assert_eq!(res.pv_lines[0].multipv, 1);
     assert!(!infos.is_empty());
     assert_eq!(infos.last().unwrap().depth, 3);
+    assert_eq!(infos.last().unwrap().multipv, 1);
 
     // Mate-in-1 detection and HCE toggle (Kg6 covers h7/g7; b7 pawn prevents stalemate-in-1).
     let mate_in_1 = "7k/1p6/6K1/8/8/8/Q7/8 w - - 0 1";
@@ -215,6 +219,7 @@ fn search_engine_streams_pv_uses_clock_and_toggles_eval_mode() {
             },
             false,
             Some(clock),
+            1,
             |_| {},
         )
         .unwrap();
@@ -248,6 +253,7 @@ fn search_on_terminal_positions_returns_no_move() {
                 },
                 true,
                 None,
+                1,
                 |_| {},
             )
             .unwrap();
@@ -255,7 +261,98 @@ fn search_on_terminal_positions_returns_no_move() {
         assert_eq!(res.best_move_san, None, "expected no SAN move for {fen}");
         assert!(res.pv_uci.is_empty(), "expected empty PV for {fen}");
         assert!(res.pv_san.is_empty(), "expected empty PV SAN for {fen}");
+        assert!(res.pv_lines.is_empty(), "expected empty pv_lines for {fen}");
     }
+}
+
+#[test]
+fn search_engine_supports_multipv_and_resets_to_single_pv() {
+    let mut engine = SearchEngine::new(Some(8));
+    let mut infos = Vec::new();
+    let res = engine
+        .search(
+            STARTPOS_FEN,
+            &[],
+            &SearchLimitsDto {
+                max_depth: Some(3),
+                ..Default::default()
+            },
+            true,
+            None,
+            3,
+            |info| infos.push(info.clone()),
+        )
+        .unwrap();
+
+    assert_eq!(res.depth, 3);
+    assert_eq!(res.pv_lines.len(), 3);
+    let ranks: Vec<u32> = res.pv_lines.iter().map(|l| l.multipv).collect();
+    assert_eq!(ranks, vec![1, 2, 3]);
+
+    let first_moves: std::collections::HashSet<&str> = res
+        .pv_lines
+        .iter()
+        .map(|l| {
+            assert_eq!(l.pv_uci.len(), l.pv_san.len());
+            assert!(!l.pv_uci.is_empty());
+            l.pv_uci[0].as_str()
+        })
+        .collect();
+    assert_eq!(first_moves.len(), 3, "MultiPV root moves must be distinct");
+
+    for pair in res.pv_lines.windows(2) {
+        assert!(
+            pair[0].score_cp >= pair[1].score_cp,
+            "MultiPV scores must be non-increasing: {:?}",
+            res.pv_lines
+        );
+    }
+
+    let depth3_ranks: Vec<u32> = infos
+        .iter()
+        .filter(|i| i.depth == 3)
+        .map(|i| i.multipv)
+        .collect();
+    assert_eq!(depth3_ranks, vec![1, 2, 3]);
+
+    // Single legal move position (Ka1+Pb2 vs Kb3 -> only a1b1) clamps MultiPV=3 down to 1 line.
+    let one_move_fen = "8/8/8/8/8/1k6/1P6/K7 w - - 0 1";
+    let one_move_snap = inspect_position(one_move_fen, &[]).unwrap();
+    assert_eq!(one_move_snap.legal_moves.len(), 1);
+    let clamped = engine
+        .search(
+            one_move_fen,
+            &[],
+            &SearchLimitsDto {
+                max_depth: Some(2),
+                ..Default::default()
+            },
+            true,
+            None,
+            3,
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(clamped.pv_lines.len(), 1);
+    assert_eq!(clamped.pv_lines[0].multipv, 1);
+
+    // Subsequent single-PV search on same SearchEngine must not leak MultiPV=3.
+    let reset = engine
+        .search(
+            STARTPOS_FEN,
+            &[],
+            &SearchLimitsDto {
+                max_depth: Some(2),
+                ..Default::default()
+            },
+            true,
+            None,
+            1,
+            |_| {},
+        )
+        .unwrap();
+    assert_eq!(reset.pv_lines.len(), 1);
+    assert_eq!(reset.pv_lines[0].multipv, 1);
 }
 
 #[test]

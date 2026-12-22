@@ -79,6 +79,7 @@ describe('persistence', () => {
         notation: 'uci',
         soundMuted: true,
         autoFlipPassAndPlay: true,
+        analysisMultiPv: 12,
         sideChoice: 'b',
         engineConfig: {
           strength: 'custom',
@@ -99,6 +100,7 @@ describe('persistence', () => {
       notation: 'uci',
       soundMuted: true,
       autoFlipPassAndPlay: true,
+      analysisMultiPv: 5,
       sideChoice: 'b',
       engineConfig: {
         strength: 'custom',
@@ -295,5 +297,25 @@ describe('persistence', () => {
     expect(loadPersistedSettings(storage)?.timeControl).toEqual(
       TIME_CONTROL_PRESETS.unlimited,
     );
+
+    // Omitting analysisMultiPv stays backwards-compatible with existing v1 payloads.
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        themeId: 'slate',
+      }),
+    );
+    expect(loadPersistedSettings(storage)?.analysisMultiPv).toBeUndefined();
+
+    // Invalid analysisMultiPv clamps to 1..5.
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        analysisMultiPv: 0,
+      }),
+    );
+    expect(loadPersistedSettings(storage)?.analysisMultiPv).toBe(1);
   });
 });

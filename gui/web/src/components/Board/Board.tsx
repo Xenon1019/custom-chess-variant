@@ -6,7 +6,7 @@ import type {
 } from 'react';
 import type { ColorCode, LegalMoveDto, PieceDto, PositionSnapshot } from '../../engine';
 import { BOARD_THEMES, type BoardThemeId } from '../../theme/boardThemes';
-import { BestMoveArrow } from './BestMoveArrow';
+import { BestMoveArrow, type AnalysisArrow } from './BestMoveArrow';
 import { PieceIcon } from './Pieces';
 
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'] as const;
@@ -40,6 +40,8 @@ export interface BoardProps {
   themeId: BoardThemeId;
   lastMove: { from: number; to: number } | null;
   bestMoveArrow?: { from: number; to: number } | null;
+  analysisArrows?: AnalysisArrow[];
+  highlightedArrowRank?: number | null;
   interactive?: boolean;
   premoveColor?: ColorCode | null;
   premove?: { from: number; to: number } | null;
@@ -66,6 +68,8 @@ export function Board({
   themeId,
   lastMove,
   bestMoveArrow = null,
+  analysisArrows,
+  highlightedArrowRank = null,
   interactive = true,
   premoveColor = null,
   premove = null,
@@ -599,7 +603,12 @@ export function Board({
         {rows}
       </div>
 
-      <BestMoveArrow arrow={bestMoveArrow} flipped={flipped} />
+      <BestMoveArrow
+        arrow={bestMoveArrow}
+        arrows={analysisArrows}
+        highlightedRank={highlightedArrowRank}
+        flipped={flipped}
+      />
 
       {drag?.active && (
         <div

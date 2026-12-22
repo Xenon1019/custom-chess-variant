@@ -94,6 +94,12 @@ impl WasmSearcher {
         self.inner.set_eval_mode(use_nnue);
     }
 
+    /// Sets the default MultiPV count (note: `search()` overrides this per call, defaulting to `1`).
+    #[wasm_bindgen(js_name = setMultiPv)]
+    pub fn set_multi_pv(&mut self, count: u32) {
+        self.inner.set_multi_pv(count as usize);
+    }
+
     pub fn search(
         &mut self,
         start_fen: &str,
@@ -101,6 +107,7 @@ impl WasmSearcher {
         limits_js: JsValue,
         use_nnue: bool,
         on_info: Option<js_sys::Function>,
+        multi_pv: Option<u32>,
     ) -> Result<JsValue, JsValue> {
         let limits: SearchLimitsDto = if limits_js.is_null() || limits_js.is_undefined() {
             SearchLimitsDto::default()
@@ -117,6 +124,7 @@ impl WasmSearcher {
                 &limits,
                 use_nnue,
                 Some(wasm_now_ms),
+                multi_pv.unwrap_or(1) as usize,
                 |info| {
                     if let Some(ref cb) = on_info {
                         if let Ok(val) = to_js(info) {

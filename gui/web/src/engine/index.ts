@@ -12,6 +12,7 @@ export type {
   PvLine,
   SearchInfo,
   SearchLimits,
+  SearchPvLine,
   SearchResult,
 } from './types';
 export { WasmWorkerAdapter } from './wasmWorkerAdapter';

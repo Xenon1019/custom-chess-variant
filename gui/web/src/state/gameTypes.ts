@@ -37,6 +37,10 @@ export interface ClockTimes {
   bMs: number;
 }
 
+export const MIN_ANALYSIS_MULTI_PV = 1;
+export const MAX_ANALYSIS_MULTI_PV = 5;
+export const DEFAULT_ANALYSIS_MULTI_PV = 3;
+
 export interface GameState {
   mode: GameMode;
   startFen: string;
@@ -51,6 +55,7 @@ export interface GameState {
   themeId: BoardThemeId;
   soundMuted: boolean;
   autoFlipPassAndPlay: boolean;
+  analysisMultiPv: number;
   analysisRunning: boolean;
   terminationOverride: TerminationOverride;
   restoredClockTimes: ClockTimes | null;

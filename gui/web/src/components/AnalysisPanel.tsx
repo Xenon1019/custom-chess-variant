@@ -5,14 +5,34 @@ export interface AnalysisPanelProps {
   running: boolean;
   evalMode: EvalMode;
   notation: NotationMode;
+  multiPv: number;
   whiteScoreCp: number | null;
   whiteMateMoves: number | null;
   pvLines: PvLine[];
   stats: AnalysisStats | null;
   terminalStatus: GameStatusDto;
   error: string | null;
+  hoveredRank?: number | null;
   onToggleRunning: () => void;
   onChangeEvalMode: (mode: EvalMode) => void;
+  onChangeMultiPv: (count: number) => void;
+  onHoverLine?: (rank: number | null) => void;
+  onPlayMove?: (uci: string) => void;
+}
+
+const MULTI_PV_OPTIONS = [1, 2, 3, 4, 5] as const;
+
+function pvBoxHeightClass(multiPv: number): string {
+  if (multiPv >= 5) {
+    return 'h-[15.75rem] lg:h-[10.5rem]';
+  }
+  if (multiPv === 4) {
+    return 'h-[12.75rem] lg:h-[8.5rem]';
+  }
+  if (multiPv === 3) {
+    return 'h-[9.75rem] lg:h-[6.5rem]';
+  }
+  return 'h-[6.75rem] lg:h-[4.75rem]';
 }
 
 function formatScore(
@@ -63,16 +83,22 @@ export function AnalysisPanel({
   running,
   evalMode,
   notation,
+  multiPv,
   whiteScoreCp,
   whiteMateMoves,
   pvLines,
   stats,
   terminalStatus,
   error,
+  hoveredRank = null,
   onToggleRunning,
   onChangeEvalMode,
+  onChangeMultiPv,
+  onHoverLine,
+  onPlayMove,
 }: AnalysisPanelProps) {
   const isOngoing = terminalStatus.kind === 'ongoing';
+  const heightClass = pvBoxHeightClass(multiPv);
 
   return (
     <section
@@ -84,13 +110,13 @@ export function AnalysisPanel({
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span
-            className="font-mono-tabular inline-block min-w-[6.5ch] shrink-0 text-base font-bold"
+            className="font-mono-tabular inline-block min-w-[7ch] shrink-0 text-base font-bold"
             style={{ color: 'var(--text-primary)' }}
           >
             {formatScore(whiteScoreCp, whiteMateMoves, terminalStatus)}
           </span>
           <span
-            className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"
+            className="hidden rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase sm:inline"
             style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--text-muted)' }}
           >
             {evalMode}
@@ -110,7 +136,7 @@ export function AnalysisPanel({
                 type="button"
                 aria-pressed={evalMode === mode}
                 onClick={() => onChangeEvalMode(mode)}
-                className="min-h-[44px] px-2.5 uppercase transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] lg:min-h-[32px] lg:px-2"
+                className="min-h-[44px] min-w-[44px] px-2 uppercase transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] lg:min-h-[32px] lg:min-w-0 lg:px-2"
                 style={{
                   backgroundColor:
                     evalMode === mode ? 'var(--accent)' : 'var(--bg-elevated)',
@@ -126,7 +152,7 @@ export function AnalysisPanel({
             type="button"
             disabled={!isOngoing}
             onClick={onToggleRunning}
-            className="min-h-[44px] min-w-[68px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-45 lg:min-h-[32px] lg:px-2.5"
+            className="min-h-[44px] min-w-[78px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-45 lg:min-h-[32px] lg:min-w-[68px] lg:px-2.5"
             style={{
               backgroundColor: running ? 'var(--bg-elevated)' : 'var(--accent)',
               borderColor: running ? 'var(--border)' : 'var(--accent)',
@@ -139,8 +165,37 @@ export function AnalysisPanel({
         </div>
       </div>
 
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+          Lines
+        </span>
+        <div
+          className="flex overflow-hidden rounded border text-[11px] font-semibold"
+          style={{ borderColor: 'var(--border)' }}
+          role="group"
+          aria-label="Analysis lines"
+        >
+          {MULTI_PV_OPTIONS.map((count) => (
+            <button
+              key={count}
+              type="button"
+              aria-pressed={multiPv === count}
+              onClick={() => onChangeMultiPv(count)}
+              className="font-mono-tabular min-h-[44px] min-w-[44px] transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] lg:min-h-[28px] lg:min-w-[28px]"
+              style={{
+                backgroundColor:
+                  multiPv === count ? 'var(--accent)' : 'var(--bg-elevated)',
+                color: multiPv === count ? '#ffffff' : 'var(--text-muted)',
+              }}
+            >
+              {count}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div
-        className="font-mono-tabular grid h-4 grid-cols-3 items-center gap-1 overflow-hidden whitespace-nowrap text-[11px]"
+        className="font-mono-tabular grid h-4 grid-cols-3 items-center gap-1 overflow-hidden whitespace-nowrap text-[11px] leading-4"
         style={{ color: 'var(--text-muted)' }}
       >
         <span className="truncate">
@@ -156,7 +211,7 @@ export function AnalysisPanel({
 
       <div
         data-pv-box="true"
-        className="flex h-[4.75rem] shrink-0 flex-col gap-1 overflow-y-auto rounded border p-2"
+        className={`flex ${heightClass} shrink-0 flex-col gap-1 overflow-y-auto rounded border p-2`}
         style={{ backgroundColor: 'var(--bg-app)', borderColor: 'var(--border)' }}
       >
         {pvLines.length === 0 ? (
@@ -170,24 +225,54 @@ export function AnalysisPanel({
         ) : (
           pvLines.map((line) => {
             const moves = notation === 'san' ? line.pvSan : line.pvUci;
+            const pvText = moves.join(' ');
+            const firstMove = line.pvUci[0];
+            const isHighlighted = hoveredRank === line.rank;
+            const clickable = isOngoing && Boolean(firstMove);
             return (
-              <div
+              <button
                 key={line.rank}
-                className="font-mono-tabular flex items-baseline gap-2 text-xs leading-relaxed"
+                type="button"
+                data-pv-rank={line.rank}
+                disabled={!clickable}
+                title={pvText}
+                onClick={() => {
+                  if (clickable && firstMove) {
+                    onPlayMove?.(firstMove);
+                  }
+                }}
+                onMouseEnter={() => onHoverLine?.(line.rank)}
+                onMouseLeave={() => onHoverLine?.(null)}
+                onFocus={() => onHoverLine?.(line.rank)}
+                onBlur={() => onHoverLine?.(null)}
+                className="font-mono-tabular flex min-h-[44px] w-full items-center gap-2 rounded px-1 py-0.5 text-left text-xs leading-relaxed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] disabled:cursor-default lg:min-h-0 lg:items-baseline"
+                style={{
+                  backgroundColor: isHighlighted ? 'var(--bg-elevated)' : 'transparent',
+                }}
               >
+                {multiPv > 1 && (
+                  <span
+                    className="inline-block w-[1.5ch] shrink-0 text-[10px] font-semibold"
+                    style={{
+                      color: line.rank === 1 ? 'var(--accent)' : 'var(--text-muted)',
+                    }}
+                  >
+                    {line.rank}
+                  </span>
+                )}
                 <span
-                  className="inline-block w-[6.5ch] shrink-0 font-semibold"
+                  className="inline-block w-[7ch] shrink-0 font-semibold"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {formatScore(line.scoreCp, line.mateMoves)}
                 </span>
                 <span
-                  className="break-words"
+                  className={multiPv > 1 ? 'min-w-0 flex-1 truncate text-left' : 'min-w-0 flex-1 break-words text-left'}
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  {moves.join(' ')}
+                  {pvText}
                 </span>
-              </div>
+              </button>
             );
           })
         )}

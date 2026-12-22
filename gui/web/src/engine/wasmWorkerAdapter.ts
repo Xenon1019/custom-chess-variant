@@ -122,6 +122,7 @@ export class WasmWorkerAdapter implements EngineAdapter {
         uciMoves: options.uciMoves,
         limits: options.limits,
         evalMode: options.evalMode,
+        multiPv: options.multiPv,
       };
       worker.postMessage(req);
     });
