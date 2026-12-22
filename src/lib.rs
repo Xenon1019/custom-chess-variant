@@ -26,7 +26,7 @@ pub use san::{format_san, parse_san, SanError};
 pub use search::{
     score_to_mate_moves, SearchInfo, SearchResult, Searcher, INF, MATE_SCORE, MATE_THRESHOLD,
 };
-pub use time::SearchLimits;
+pub use time::{ClockFn, SearchLimits};
 pub use tt::TranspositionTable;
 pub use types::{Bitboard, Color, DrawReason, File, GameStatus, Piece, Rank, Square};
 pub use uci::{MoveNotation, UciEngine};

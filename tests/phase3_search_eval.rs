@@ -365,3 +365,81 @@ fn search_callback_reports_monotonic_depths() {
     assert!(!res.pv.is_empty());
     assert_eq!(res.best_move, Some(res.pv[0]));
 }
+
+#[test]
+fn custom_clock_drives_time_limits_deterministically() {
+    use std::sync::atomic::AtomicU64;
+    use vanguard::time::TimeManager;
+    use vanguard::Color;
+
+    static FAKE_NOW: AtomicU64 = AtomicU64::new(1000);
+    fn fake_clock() -> u64 {
+        FAKE_NOW.load(Ordering::Relaxed)
+    }
+
+    FAKE_NOW.store(1000, Ordering::Relaxed);
+    let stop = Arc::new(AtomicBool::new(false));
+    let limits = SearchLimits {
+        movetime_ms: Some(110),
+        clock_ms: Some(fake_clock),
+        ..Default::default()
+    };
+    let tm = TimeManager::new(&limits, Color::White, Arc::clone(&stop));
+    assert_eq!(tm.elapsed_ms(), 0);
+    assert!(!tm.should_abort(0));
+    assert!(!tm.should_stop_before_next_depth(0));
+
+    FAKE_NOW.store(1050, Ordering::Relaxed);
+    assert_eq!(tm.elapsed_ms(), 50);
+    assert!(!tm.should_abort(0));
+
+    // Hard limit for movetime=110 is 110 - 10 = 100 ms.
+    FAKE_NOW.store(1100, Ordering::Relaxed);
+    assert_eq!(tm.elapsed_ms(), 100);
+    assert!(tm.should_abort(0));
+    assert!(tm.should_stop_before_next_depth(0));
+
+    // Clock rollback saturates to 0 rather than underflowing.
+    FAKE_NOW.store(500, Ordering::Relaxed);
+    assert_eq!(tm.elapsed_ms(), 0);
+    assert!(!tm.should_abort(0));
+
+    // Soft vs hard limit under wtime_ms (3025ms, movestogo=30 => soft=100ms, hard=300ms).
+    FAKE_NOW.store(2000, Ordering::Relaxed);
+    let clock_tm = TimeManager::new(
+        &SearchLimits {
+            wtime_ms: Some(3025),
+            movestogo: Some(30),
+            clock_ms: Some(fake_clock),
+            ..Default::default()
+        },
+        Color::White,
+        Arc::clone(&stop),
+    );
+    FAKE_NOW.store(2150, Ordering::Relaxed);
+    assert!(clock_tm.should_stop_before_next_depth(0));
+    assert!(!clock_tm.should_abort(0));
+    FAKE_NOW.store(2300, Ordering::Relaxed);
+    assert!(clock_tm.should_abort(0));
+
+    // Search respects injected clock and finishes cleanly when clock advances in callback.
+    FAKE_NOW.store(5000, Ordering::Relaxed);
+    let pos = Position::startpos();
+    let mut searcher = Searcher::new(8);
+    let res = searcher.search_with_callback(
+        &pos,
+        &SearchLimits {
+            movetime_ms: Some(60),
+            clock_ms: Some(fake_clock),
+            ..Default::default()
+        },
+        |info| {
+            if info.depth >= 2 {
+                FAKE_NOW.store(5100, Ordering::Relaxed);
+            }
+        },
+    );
+    assert!(res.best_move.is_some());
+    assert!(res.depth >= 2);
+    assert!(pos.legal_moves().contains(res.best_move.unwrap()));
+}

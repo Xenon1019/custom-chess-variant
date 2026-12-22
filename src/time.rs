@@ -1,8 +1,13 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 
 use crate::types::Color;
+
+/// Optional monotonic millisecond clock callback (used on `wasm32` or deterministic tests).
+pub type ClockFn = fn() -> u64;
 
 #[derive(Clone, Debug, Default)]
 pub struct SearchLimits {
@@ -15,10 +20,56 @@ pub struct SearchLimits {
     pub binc_ms: Option<u64>,
     pub movestogo: Option<u32>,
     pub infinite: bool,
+    pub clock_ms: Option<ClockFn>,
+}
+
+enum StartClock {
+    #[cfg(not(target_arch = "wasm32"))]
+    Native(Instant),
+    Callback {
+        now_ms: ClockFn,
+        start_ms: u64,
+    },
+    #[cfg(target_arch = "wasm32")]
+    None,
+}
+
+impl StartClock {
+    #[inline]
+    fn start(clock_ms: Option<ClockFn>) -> Self {
+        if let Some(now_ms) = clock_ms {
+            Self::Callback {
+                now_ms,
+                start_ms: now_ms(),
+            }
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                Self::Native(Instant::now())
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                Self::None
+            }
+        }
+    }
+
+    #[inline]
+    fn elapsed(&self) -> Duration {
+        match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Native(inst) => inst.elapsed(),
+            Self::Callback { now_ms, start_ms } => {
+                Duration::from_millis(now_ms().saturating_sub(*start_ms))
+            }
+            #[cfg(target_arch = "wasm32")]
+            Self::None => Duration::ZERO,
+        }
+    }
 }
 
 pub struct TimeManager {
-    start: Instant,
+    start: StartClock,
     soft_limit: Option<Duration>,
     hard_limit: Option<Duration>,
     max_nodes: Option<u64>,
@@ -56,7 +107,7 @@ impl TimeManager {
         };
 
         Self {
-            start: Instant::now(),
+            start: StartClock::start(limits.clock_ms),
             soft_limit,
             hard_limit,
             max_nodes: limits.max_nodes,

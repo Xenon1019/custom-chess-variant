@@ -2,9 +2,11 @@
 __pycache__/
 *.pyc
 
-# GUI (WASM wrapper & web frontend)
+# GUI (WASM wrapper, local toolchain & web frontend)
+/gui/.tools
 /gui/wasm/target
 /gui/wasm/pkg
 /gui/web/node_modules
 /gui/web/dist
 /gui/web/.vite
+/gui/web/src/wasm-pkg
