@@ -348,7 +348,7 @@ pub struct Searcher {
     pv_len: [usize; MAX_PLY],
     eval_mode: EvalMode,
     multi_pv: usize,
-    nnue_net: &'static NnueNet,
+    nnue_net: Arc<NnueNet>,
     acc_stack: Box<AccStack>,
 }
 
@@ -370,9 +370,21 @@ impl Searcher {
             pv_len: [0; MAX_PLY],
             eval_mode: EvalMode::default(),
             multi_pv: 1,
-            nnue_net: nnue::default_net(),
+            nnue_net: nnue::default_net_arc(),
             acc_stack: Box::new(AccStack::new()),
         }
+    }
+
+    #[inline]
+    pub fn nnue_net(&self) -> &NnueNet {
+        self.nnue_net.as_ref()
+    }
+
+    /// Replaces the active NNUE network and clears the transposition table so stale scores do not
+    /// mix across networks.
+    pub fn set_nnue_net(&mut self, net: Arc<NnueNet>) {
+        self.nnue_net = net;
+        self.tt.clear();
     }
 
     #[inline]
@@ -462,7 +474,8 @@ impl Searcher {
         }
 
         if self.eval_mode == EvalMode::Nnue {
-            self.acc_stack.reset_root(self.nnue_net, &root_pos);
+            self.acc_stack
+                .reset_root(self.nnue_net.as_ref(), &root_pos);
         }
 
         let tm = TimeManager::new(limits, root_pos.side_to_move(), Arc::clone(&self.stop_flag));
@@ -982,14 +995,14 @@ impl Searcher {
     fn eval_node(&mut self, pos: &Position, ply: usize) -> i32 {
         let raw = match self.eval_mode {
             EvalMode::Nnue => {
-                self.acc_stack.ensure_computed(self.nnue_net, ply);
+                self.acc_stack.ensure_computed(self.nnue_net.as_ref(), ply);
                 #[cfg(debug_assertions)]
                 debug_assert_eq!(
                     self.acc_stack.accs[ply],
-                    Accumulator::refresh(self.nnue_net, pos)
+                    Accumulator::refresh(self.nnue_net.as_ref(), pos)
                 );
                 self.acc_stack.accs[ply].evaluate(
-                    self.nnue_net,
+                    self.nnue_net.as_ref(),
                     pos.side_to_move(),
                     pos.occupancy().count(),
                 )
@@ -1637,7 +1650,7 @@ mod tests {
                 if mode == EvalMode::Nnue {
                     searcher
                         .acc_stack
-                        .set_computed(1, Accumulator::refresh(searcher.nnue_net, &pos));
+                        .set_computed(1, Accumulator::refresh(searcher.nnue_net.as_ref(), &pos));
                 }
                 let tm = TimeManager::new(
                     &SearchLimits::default(),

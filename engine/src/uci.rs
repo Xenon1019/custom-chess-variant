@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::board::Position;
 use crate::eval::EvalMode;
 use crate::moves::Move;
+use crate::nnue::{self, NnueNet, DEFAULT_EVAL_FILE};
 use crate::san::format_san;
 use crate::search::{score_to_mate_moves, SearchInfo, Searcher, MAX_MULTI_PV};
 use crate::time::SearchLimits;
@@ -36,6 +37,8 @@ pub struct UciEngine<W: Write + Send + 'static> {
     searcher: Option<Searcher>,
     hash_mb: usize,
     eval_mode: EvalMode,
+    eval_file: String,
+    nnue_net: Arc<NnueNet>,
     multi_pv: usize,
     stop_flag: Arc<AtomicBool>,
     worker: Option<JoinHandle<Searcher>>,
@@ -47,14 +50,18 @@ impl<W: Write + Send + 'static> UciEngine<W> {
     pub fn new(writer: W) -> Self {
         let stop_flag = Arc::new(AtomicBool::new(false));
         let eval_mode = EvalMode::default();
+        let nnue_net = nnue::default_net_arc();
         let mut searcher = Searcher::with_stop_flag(DEFAULT_HASH_MB, Arc::clone(&stop_flag));
         searcher.set_eval_mode(eval_mode);
+        searcher.set_nnue_net(Arc::clone(&nnue_net));
         searcher.set_multi_pv(DEFAULT_MULTI_PV);
         Self {
             pos: Position::startpos(),
             searcher: Some(searcher),
             hash_mb: DEFAULT_HASH_MB,
             eval_mode,
+            eval_file: DEFAULT_EVAL_FILE.to_string(),
+            nnue_net,
             multi_pv: DEFAULT_MULTI_PV,
             stop_flag,
             worker: None,
@@ -95,6 +102,7 @@ impl<W: Write + Send + 'static> UciEngine<W> {
                     let mut searcher =
                         Searcher::with_stop_flag(self.hash_mb, Arc::clone(&self.stop_flag));
                     searcher.set_eval_mode(self.eval_mode);
+                    searcher.set_nnue_net(Arc::clone(&self.nnue_net));
                     searcher.set_multi_pv(self.multi_pv);
                     self.searcher = Some(searcher);
                 }
@@ -117,7 +125,7 @@ impl<W: Write + Send + 'static> UciEngine<W> {
             "uci" => self.cmd_uci(),
             "isready" => self.cmd_isready(),
             "ucinewgame" => self.cmd_ucinewgame(),
-            "setoption" => self.cmd_setoption(tokens),
+            "setoption" => self.cmd_setoption(trimmed["setoption".len()..].trim()),
             "position" => self.cmd_position(tokens),
             "go" => self.cmd_go(tokens),
             "stop" => self.shutdown(),
@@ -143,6 +151,7 @@ impl<W: Write + Send + 'static> UciEngine<W> {
             format!("option name UCI_Variant type combo default {VARIANT_NAME} var {VARIANT_NAME}"),
             "option name MoveNotation type combo default UCI var UCI var SAN var Both".to_string(),
             "option name UseNNUE type check default true".to_string(),
+            format!("option name EvalFile type string default {DEFAULT_EVAL_FILE}"),
             format!(
                 "option name MultiPV type spin default {DEFAULT_MULTI_PV} min 1 max {MAX_MULTI_PV}"
             ),
@@ -169,33 +178,14 @@ impl<W: Write + Send + 'static> UciEngine<W> {
         self.pos = Position::startpos();
     }
 
-    fn cmd_setoption<'a>(&mut self, mut tokens: impl Iterator<Item = &'a str>) {
-        if tokens.next() != Some("name") {
-            eprintln!("setoption missing 'name'");
-            return;
-        }
-
-        let mut name_parts = Vec::new();
-        let mut value_parts = Vec::new();
-        let mut reading_value = false;
-
-        for tok in tokens {
-            if !reading_value && tok == "value" {
-                reading_value = true;
-            } else if reading_value {
-                value_parts.push(tok);
-            } else {
-                name_parts.push(tok);
+    fn cmd_setoption(&mut self, rest: &str) {
+        let (name, value) = match parse_setoption_args(rest) {
+            Ok(pair) => pair,
+            Err(msg) => {
+                eprintln!("{msg}");
+                return;
             }
-        }
-
-        if name_parts.is_empty() {
-            eprintln!("setoption missing option name");
-            return;
-        }
-
-        let name = name_parts.join(" ").to_ascii_lowercase();
-        let value = value_parts.join(" ");
+        };
 
         match name.as_str() {
             "hash" => match value.parse::<usize>() {
@@ -237,6 +227,45 @@ impl<W: Write + Send + 'static> UciEngine<W> {
                 }
                 _ => eprintln!("invalid UseNNUE value: '{value}' (expected true|false)"),
             },
+            "evalfile" => {
+                self.shutdown();
+                if value.is_empty() || value == "<empty>" || value == DEFAULT_EVAL_FILE {
+                    match nnue::load_default_net_from_disk() {
+                        Ok(Some(net)) => {
+                            self.eval_file = DEFAULT_EVAL_FILE.to_string();
+                            self.nnue_net = Arc::clone(&net);
+                            if let Some(searcher) = &mut self.searcher {
+                                searcher.set_nnue_net(net);
+                            }
+                        }
+                        Ok(None) => {
+                            let net = nnue::default_net_arc();
+                            self.eval_file = DEFAULT_EVAL_FILE.to_string();
+                            self.nnue_net = Arc::clone(&net);
+                            if let Some(searcher) = &mut self.searcher {
+                                searcher.set_nnue_net(net);
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("failed to load EvalFile '{DEFAULT_EVAL_FILE}': {err}");
+                        }
+                    }
+                } else {
+                    match NnueNet::from_file(&value) {
+                        Ok(net) => {
+                            let arc = Arc::new(net);
+                            self.eval_file = value;
+                            self.nnue_net = Arc::clone(&arc);
+                            if let Some(searcher) = &mut self.searcher {
+                                searcher.set_nnue_net(arc);
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("failed to load EvalFile '{value}': {err}");
+                        }
+                    }
+                }
+            }
             "multipv" => match value.parse::<usize>() {
                 Ok(n) if (1..=MAX_MULTI_PV).contains(&n) => {
                     self.shutdown();
@@ -558,4 +587,59 @@ fn emit_bestmove<W: Write>(
             }
         }
     }
+}
+
+/// Parses the arguments after `setoption`, preserving raw whitespace inside `value`
+/// (and stripping one optional matching pair of surrounding double quotes).
+fn parse_setoption_args(rest: &str) -> Result<(String, String), &'static str> {
+    let mut i = 0usize;
+    let bytes = rest.as_bytes();
+
+    let skip_ws = |idx: &mut usize| {
+        while *idx < bytes.len() && bytes[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+    };
+    let next_token = |idx: &mut usize| -> Option<(usize, usize)> {
+        skip_ws(idx);
+        if *idx >= bytes.len() {
+            return None;
+        }
+        let start = *idx;
+        while *idx < bytes.len() && !bytes[*idx].is_ascii_whitespace() {
+            *idx += 1;
+        }
+        Some((start, *idx))
+    };
+
+    let Some((ns, ne)) = next_token(&mut i) else {
+        return Err("setoption missing 'name'");
+    };
+    if &rest[ns..ne] != "name" {
+        return Err("setoption missing 'name'");
+    }
+
+    let mut name_parts = Vec::new();
+    let mut value_raw = "";
+    while let Some((ts, te)) = next_token(&mut i) {
+        let tok = &rest[ts..te];
+        if tok == "value" {
+            value_raw = rest[te..].trim();
+            break;
+        }
+        name_parts.push(tok);
+    }
+
+    if name_parts.is_empty() {
+        return Err("setoption missing option name");
+    }
+
+    let unquoted = if value_raw.len() >= 2 && value_raw.starts_with('"') && value_raw.ends_with('"')
+    {
+        &value_raw[1..value_raw.len() - 1]
+    } else {
+        value_raw
+    };
+
+    Ok((name_parts.join(" ").to_ascii_lowercase(), unquoted.to_string()))
 }

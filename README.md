@@ -152,6 +152,7 @@ Vanguard reserves `stdout` strictly for UCI output and writes all diagnostics to
   - `UCI_Variant` (combo, `custom-variant`)
   - `MoveNotation` (combo, default `UCI` | `SAN` | `Both`)
   - `UseNNUE` (check, default `true`; `false` switches to `evaluate_hce`)
+  - `EvalFile` (string, default `assets/vanguard.nnue`; loads a custom `.nnue` file at runtime, falling back to the embedded default when absent)
   - `MultiPV` (spin, `1..=256`, default `1`)
 
 ```text

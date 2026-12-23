@@ -82,6 +82,12 @@ fn uci_handshake_and_options() {
         .any(|l| l.contains("option name MoveNotation")));
     assert!(lines
         .iter()
+        .any(|l| l == "option name UseNNUE type check default true"));
+    assert!(lines
+        .iter()
+        .any(|l| l == "option name EvalFile type string default assets/vanguard.nnue"));
+    assert!(lines
+        .iter()
         .any(|l| l == "option name MultiPV type spin default 1 min 1 max 256"));
     assert!(lines.iter().any(|l| l == "uciok"));
     assert!(lines.iter().any(|l| l == "readyok"));
@@ -269,5 +275,82 @@ fn uci_multipv_across_notation_modes_and_validation() {
     assert!(
         reset_info.iter().all(|l| !l.contains(" multipv ")),
         "reset MultiPV=1 must omit multipv tag: {reset_info:?}"
+    );
+}
+
+fn parse_info_cp(lines: &[String], depth: u32) -> i32 {
+    let prefix = format!("info depth {depth} ");
+    let line = lines
+        .iter()
+        .find(|l| l.starts_with(&prefix) && l.contains(" score cp "))
+        .unwrap_or_else(|| panic!("missing depth {depth} cp line in {lines:?}"));
+    let after = line.split(" score cp ").nth(1).unwrap();
+    after.split_whitespace().next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn uci_eval_file_loading_validation_and_reset() {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_path = std::env::temp_dir().join(format!("vanguard eval test {nonce}.nnue"));
+    std::fs::write(&temp_path, vanguard::nnue::NnueNet::zeroed().to_bytes()).unwrap();
+    let temp_str = temp_path.to_str().unwrap().to_string();
+    let quoted_temp = format!("\"{temp_str}\"");
+
+    // 1. Default net produces non-zero score; loading temp file with spaces swaps to zeroed net.
+    let default_lines = run_session(&["position startpos", "go depth 1", "quit"]);
+    let default_cp = parse_info_cp(&default_lines, 1);
+    assert_ne!(default_cp, 0, "expected non-zero default NNUE eval");
+
+    let custom_lines = run_session(&[
+        &format!("setoption name EvalFile value {temp_str}"),
+        "position startpos",
+        "go depth 1",
+        // Missing file must leave the loaded zeroed net active without crashing.
+        "setoption name EvalFile value nonexistent_vanguard_net.nnue",
+        "position startpos",
+        "go depth 1",
+        // Resetting via <empty> restores the default net.
+        "setoption name EvalFile value <empty>",
+        "position startpos",
+        "go depth 1",
+        // Quoted path with spaces works too.
+        &format!("setoption name EvalFile value {quoted_temp}"),
+        "position startpos",
+        "go depth 1",
+        // Resetting via default path string restores the default net.
+        "setoption name EvalFile value assets/vanguard.nnue",
+        "position startpos",
+        "go depth 1",
+        "quit",
+    ]);
+
+    let depth1_cps: Vec<i32> = custom_lines
+        .iter()
+        .filter(|l| l.starts_with("info depth 1 ") && l.contains(" score cp "))
+        .map(|l| {
+            l.split(" score cp ")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<i32>()
+                .unwrap()
+        })
+        .collect();
+
+    let _ = std::fs::remove_file(&temp_path);
+
+    assert_eq!(depth1_cps.len(), 5, "got {custom_lines:?}");
+    assert_eq!(depth1_cps[0], 0, "custom zeroed net should score 0");
+    assert_eq!(depth1_cps[1], 0, "failed EvalFile must retain previous net");
+    assert_eq!(depth1_cps[2], default_cp, "<empty> must restore default net");
+    assert_eq!(depth1_cps[3], 0, "quoted EvalFile path with spaces must load");
+    assert_eq!(
+        depth1_cps[4], default_cp,
+        "default EvalFile path must restore default net"
     );
 }

@@ -1,9 +1,13 @@
-use std::sync::OnceLock;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
 use crate::board::Position;
 use crate::moves::Move;
 use crate::search::MATE_THRESHOLD;
 use crate::types::{Color, Piece, Square};
+
+pub const DEFAULT_EVAL_FILE: &str = "assets/vanguard.nnue";
 
 pub const INPUT_SIZE: usize = 768;
 pub const HIDDEN_SIZE: usize = 128;
@@ -81,6 +85,15 @@ impl NnueNet {
             out_weights: [[0i16; OUTPUT_INPUT_SIZE]; OUTPUT_BUCKETS],
             out_bias: [0i16; OUTPUT_BUCKETS],
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn from_file(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path_ref = path.as_ref();
+        let bytes = std::fs::read(path_ref)
+            .map_err(|e| format!("failed to read '{}': {e}", path_ref.display()))?;
+        Self::from_bytes(&bytes)
+            .map_err(|e| format!("invalid NNUE '{}': {e}", path_ref.display()))
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, &'static str> {
@@ -939,19 +952,63 @@ fn screlu_dot(
 }
 
 static DEFAULT_NET_BYTES: &[u8] = include_bytes!("../assets/vanguard.nnue");
-static DEFAULT_NET: OnceLock<NnueNet> = OnceLock::new();
+static DEFAULT_NET: OnceLock<Arc<NnueNet>> = OnceLock::new();
+
+#[inline]
+fn embedded_net() -> NnueNet {
+    NnueNet::from_bytes(DEFAULT_NET_BYTES).expect("embedded assets/vanguard.nnue must be valid")
+}
+
+/// Loads the default NNUE network from disk if present at a standard location.
+/// Returns `Ok(None)` when no default file exists on disk.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_default_net_from_disk() -> Result<Option<Arc<NnueNet>>, String> {
+    let mut candidates: Vec<PathBuf> = vec![PathBuf::from(DEFAULT_EVAL_FILE)];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(DEFAULT_EVAL_FILE));
+        }
+    }
+    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join(DEFAULT_EVAL_FILE));
+
+    for path in candidates {
+        if path.is_file() {
+            return NnueNet::from_file(&path).map(|net| Some(Arc::new(net)));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn load_default_net() -> Arc<NnueNet> {
+    match load_default_net_from_disk() {
+        Ok(Some(net)) => net,
+        Ok(None) => Arc::new(embedded_net()),
+        Err(err) => {
+            eprintln!("warning: {err}; falling back to embedded NNUE");
+            Arc::new(embedded_net())
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load_default_net() -> Arc<NnueNet> {
+    Arc::new(embedded_net())
+}
 
 #[inline]
 pub fn default_net() -> &'static NnueNet {
-    DEFAULT_NET.get_or_init(|| {
-        NnueNet::from_bytes(DEFAULT_NET_BYTES).expect("embedded assets/vanguard.nnue must be valid")
-    })
+    DEFAULT_NET.get_or_init(load_default_net).as_ref()
 }
 
-/// Evaluates `pos` from scratch using the embedded default NNUE network.
 #[inline]
-pub fn evaluate(pos: &Position) -> i32 {
-    let net = default_net();
+pub fn default_net_arc() -> Arc<NnueNet> {
+    Arc::clone(DEFAULT_NET.get_or_init(load_default_net))
+}
+
+/// Evaluates `pos` from scratch using the provided NNUE network.
+#[inline]
+pub fn evaluate_with_net(net: &NnueNet, pos: &Position) -> i32 {
     #[cfg(target_arch = "x86_64")]
     {
         #[cfg(target_feature = "avx2")]
@@ -970,6 +1027,12 @@ pub fn evaluate(pos: &Position) -> i32 {
         pos.side_to_move(),
         pos.occupancy().count(),
     )
+}
+
+/// Evaluates `pos` from scratch using the default NNUE network.
+#[inline]
+pub fn evaluate(pos: &Position) -> i32 {
+    evaluate_with_net(default_net(), pos)
 }
 
 #[inline]

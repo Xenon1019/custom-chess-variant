@@ -88,6 +88,8 @@ def main():
         assert any("option name Clear Hash type button" in l for l in uci_lines), uci_lines
         assert any("option name UCI_Variant type combo" in l for l in uci_lines), uci_lines
         assert any("option name MoveNotation type combo" in l for l in uci_lines), uci_lines
+        assert any("option name UseNNUE type check default true" in l for l in uci_lines), uci_lines
+        assert any("option name EvalFile type string default assets/vanguard.nnue" in l for l in uci_lines), uci_lines
         assert any("option name MultiPV type spin default 1 min 1 max 256" in l for l in uci_lines), uci_lines
         print("OK handshake")
 
@@ -169,6 +171,7 @@ def main():
         print("OK Hash / Clear Hash / ucinewgame")
 
         # 6b. MultiPV=3 emission and invalid value rejection
+        client.send("setoption name EvalFile value nonexistent_vanguard_net.nnue")
         client.send("setoption name MoveNotation value UCI")
         client.send("setoption name MultiPV value 0")
         client.send("setoption name MultiPV value 3")
@@ -218,6 +221,7 @@ def main():
         print(f"OK stdout hygiene ({len(client.all_stdout)} lines checked)")
 
         # Verify rejected promotion errors landed on stderr individually, and valid moves did not
+        assert any("failed to load EvalFile" in l for l in client.stderr_lines), client.stderr_lines
         assert any("invalid MultiPV value" in l for l in client.stderr_lines), client.stderr_lines
         assert any("a7a8q" in l for l in client.stderr_lines), client.stderr_lines
         assert any("d7d8k" in l for l in client.stderr_lines), client.stderr_lines

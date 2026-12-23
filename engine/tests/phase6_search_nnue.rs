@@ -379,3 +379,48 @@ fn searcher_struct_is_heap_boxed_and_small() {
         std::mem::size_of::<Searcher>()
     );
 }
+
+#[test]
+fn nnue_from_file_evaluate_with_net_and_searcher_swap() {
+    use std::sync::Arc;
+    use vanguard::nnue::{evaluate_with_net, DEFAULT_EVAL_FILE};
+
+    assert_eq!(DEFAULT_EVAL_FILE, "assets/vanguard.nnue");
+    assert!(NnueNet::from_file("nonexistent_vanguard_file.nnue").is_err());
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_valid = std::env::temp_dir().join(format!("vanguard_net_ok_{nonce}.nnue"));
+    let temp_bad = std::env::temp_dir().join(format!("vanguard_net_bad_{nonce}.nnue"));
+
+    let zeroed = NnueNet::zeroed();
+    std::fs::write(&temp_valid, zeroed.to_bytes()).unwrap();
+    std::fs::write(&temp_bad, b"BAD!").unwrap();
+
+    let loaded = NnueNet::from_file(&temp_valid).expect("valid temp NNUE must load");
+    let bad_res = NnueNet::from_file(&temp_bad);
+
+    let _ = std::fs::remove_file(&temp_valid);
+    let _ = std::fs::remove_file(&temp_bad);
+
+    assert!(bad_res.is_err());
+
+    let pos = Position::startpos();
+    assert_eq!(evaluate_with_net(&loaded, &pos), 0);
+    assert_ne!(evaluate_with_net(default_net(), &pos), 0);
+
+    let mut searcher = Searcher::new(16);
+    searcher.set_eval_mode(EvalMode::Nnue);
+    let limits = SearchLimits {
+        max_depth: Some(1),
+        ..Default::default()
+    };
+    let default_score = searcher.search(&pos, &limits).score;
+    assert_ne!(default_score, 0);
+
+    searcher.set_nnue_net(Arc::new(loaded));
+    let swapped_score = searcher.search(&pos, &limits).score;
+    assert_eq!(swapped_score, 0);
+}
