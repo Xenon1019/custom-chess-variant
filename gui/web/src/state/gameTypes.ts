@@ -2,7 +2,7 @@ import type { ColorCode, EvalMode, GameStatusDto } from '../engine';
 import type { BoardThemeId } from '../theme/boardThemes';
 import type { PieceSetId } from '../theme/pieceSets';
 
-export type GameMode = 'play_ai' | 'pass_and_play' | 'analysis';
+export type GameMode = 'play_ai' | 'pass_and_play' | 'analysis' | 'ai_vs_ai';
 export type SideChoice = 'w' | 'b' | 'random';
 export type NotationMode = 'san' | 'uci';
 export type StrengthPreset = 'fast' | 'medium' | 'strong' | 'custom';
@@ -22,6 +22,15 @@ export interface EngineConfig {
   customMovetimeMs: number;
   evalMode: EvalMode;
 }
+
+export interface EngineMatchConfig {
+  white: EngineConfig;
+  black: EngineConfig;
+  moveDelayMs: number;
+}
+
+export const DEFAULT_MATCH_MOVE_DELAY_MS = 350;
+export const MATCH_MOVE_DELAY_OPTIONS = [0, 250, 350, 500, 1000] as const;
 
 export type TerminationOverride =
   | null
@@ -50,6 +59,7 @@ export interface GameState {
   humanColor: ColorCode;
   sideChoice: SideChoice;
   engineConfig: EngineConfig;
+  engineMatchConfig: EngineMatchConfig;
   timeControl: TimeControlConfig;
   notation: NotationMode;
   flipped: boolean;
@@ -59,6 +69,7 @@ export interface GameState {
   autoFlipPassAndPlay: boolean;
   analysisMultiPv: number;
   analysisRunning: boolean;
+  aiMatchRunning: boolean;
   terminationOverride: TerminationOverride;
   restoredClockTimes: ClockTimes | null;
   gameSessionId: number;
@@ -80,6 +91,12 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   customDepth: 6,
   customMovetimeMs: 1000,
   evalMode: 'nnue',
+};
+
+export const DEFAULT_ENGINE_MATCH_CONFIG: EngineMatchConfig = {
+  white: { ...DEFAULT_ENGINE_CONFIG, evalMode: 'nnue' },
+  black: { ...DEFAULT_ENGINE_CONFIG, evalMode: 'hce' },
+  moveDelayMs: DEFAULT_MATCH_MOVE_DELAY_MS,
 };
 
 export const DEFAULT_TIME_CONTROL: TimeControlConfig = TIME_CONTROL_PRESETS.unlimited;

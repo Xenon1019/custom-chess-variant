@@ -2,6 +2,7 @@ export type ColorCode = 'w' | 'b';
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
 export type DrawReason = 'threefold' | 'fifty_move' | 'insufficient_material';
 export type EvalMode = 'nnue' | 'hce';
+export type EngineSlot = 'default' | 'white' | 'black';
 
 export interface PieceDto {
   color: ColorCode;

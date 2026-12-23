@@ -1021,4 +1021,206 @@ describe('App (Phase G3)', () => {
       'chessnut',
     );
   });
+
+  it('copies and downloads PGN with Vanguard variant headers and SAN moves', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const createObjectURL = vi.fn(() => 'blob:vanguard-pgn');
+    const revokeObjectURL = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { value: createObjectURL, configurable: true });
+    Object.defineProperty(URL, 'revokeObjectURL', { value: revokeObjectURL, configurable: true });
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      const { adapter } = createMockAdapter();
+      const { container } = render(<App adapter={adapter} />);
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Copy PGN' })).not.toBeDisabled();
+      });
+
+      // Play a move in Pass & Play so movetext has SAN.
+      fireEvent.click(screen.getByRole('button', { name: 'Pass & Play' }));
+      fireEvent.pointerDown(container.querySelector('[data-square="d2"]')!, {
+        button: 0,
+        pointerId: 1,
+      });
+      fireEvent.pointerDown(container.querySelector('[data-square="d3"]')!, {
+        button: 0,
+        pointerId: 2,
+      });
+
+      await waitFor(() => {
+        expect(within(screen.getByLabelText('Move history')).getByRole('button', { name: 'd3' })).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Copy PGN' }));
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledTimes(1);
+      });
+      const copiedPgn = writeText.mock.calls[0][0] as string;
+      expect(copiedPgn).toContain('[Variant "custom-variant"]');
+      expect(copiedPgn).toContain('[SetUp "1"]');
+      expect(copiedPgn).toContain(`[FEN "${START_FEN}"]`);
+      expect(copiedPgn).toContain('1. d3 *');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Download .pgn' }));
+      expect(createObjectURL).toHaveBeenCalledTimes(1);
+      expect(clickSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      clickSpy.mockRestore();
+      Object.defineProperty(URL, 'createObjectURL', {
+        value: originalCreateObjectURL,
+        configurable: true,
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', {
+        value: originalRevokeObjectURL,
+        configurable: true,
+      });
+    }
+  });
+
+  it('opens Board Editor from FenMoveIO, blocks invalid positions, and loads valid FEN into target mode', async () => {
+    const { adapter } = createMockAdapter({
+      inspectPosition: (fen, moves) => {
+        if (fen === 'invalid') {
+          throw new Error('invalid FEN syntax');
+        }
+        const placement = fen.split(' ')[0] ?? '';
+        if (!placement.includes('K') || !placement.includes('k')) {
+          throw new Error('Must have both kings');
+        }
+        return makeSnapshot(fen, moves);
+      },
+    });
+    render(<App adapter={adapter} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Board Editor' })).not.toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Board Editor' }));
+    expect(screen.getByRole('dialog', { name: 'Board Editor' })).toBeInTheDocument();
+
+    const loadBtn = screen.getByRole('button', { name: 'Load Position' });
+    fireEvent.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(screen.getByRole('alert')).toHaveTextContent(/both kings/i);
+    expect(loadBtn).toBeDisabled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Kings Only' }));
+    expect(loadBtn).not.toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Target game mode'), {
+      target: { value: 'analysis' },
+    });
+    fireEvent.click(loadBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: 'Board Editor' })).not.toBeInTheDocument();
+      expect(screen.getByLabelText('Current normalized FEN')).toHaveValue(
+        '4k3/8/8/8/8/8/8/3K4 w - - 0 1',
+      );
+      expect(screen.getByLabelText('Engine analysis')).toBeInTheDocument();
+    });
+  });
+
+  it('runs Engine vs Engine with alternating isolated TT slots, EvalBar, Pause, and Step', async () => {
+    const capturedOpts: SearchOptions[] = [];
+    const pendingResolvers: Array<(res: SearchResult | null) => void> = [];
+
+    const { adapter } = createMockAdapter({
+      startSearch: vi.fn((opts: SearchOptions) => {
+        capturedOpts.push(opts);
+        return new Promise<SearchResult | null>((resolve) => {
+          pendingResolvers.push(resolve);
+        });
+      }),
+    });
+
+    render(<App adapter={adapter} />);
+    await waitFor(() => {
+      expect(screen.getByRole('grid', { name: 'Vanguard chessboard' })).toBeInTheDocument();
+    });
+
+    // Switch to Engine vs Engine tab (index 3)
+    fireEvent.click(screen.getByRole('button', { name: 'Engine vs Engine' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('Engine vs Engine match')).toBeInTheDocument();
+    });
+
+    // EvalBar is visible in ai_vs_ai
+    expect(screen.getAllByRole('meter').length).toBeGreaterThan(0);
+
+    // Set move delay to 0ms so tests advance deterministically without waiting on timers
+    fireEvent.change(screen.getByLabelText('Move Delay'), { target: { value: '0' } });
+
+    // Start match -> White (NNUE) searches with engineSlot: 'white'
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => {
+      expect(capturedOpts).toHaveLength(1);
+    });
+    expect(capturedOpts[0].engineSlot).toBe('white');
+    expect(capturedOpts[0].evalMode).toBe('nnue');
+
+    // Resolve White's move -> Black (HCE) searches with engineSlot: 'black'
+    pendingResolvers.shift()!({
+      bestMoveUci: 'd2d3',
+      bestMoveSan: 'd3',
+      scoreCp: 35,
+      mateMoves: null,
+      depth: 5,
+      seldepth: 7,
+      nodes: 1000,
+      timeMs: 10,
+      pvUci: ['d2d3'],
+      pvSan: ['d3'],
+    });
+    await waitFor(() => {
+      expect(capturedOpts).toHaveLength(2);
+    });
+    expect(capturedOpts[1].engineSlot).toBe('black');
+    expect(capturedOpts[1].evalMode).toBe('hce');
+
+    // Pause stops continuous playback cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }));
+    expect(screen.getByRole('button', { name: 'Start' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Step' })).not.toBeDisabled();
+
+    // Step plays exactly 1 move (Black) and returns to idle
+    fireEvent.click(screen.getByRole('button', { name: 'Step' }));
+    await waitFor(() => {
+      expect(capturedOpts).toHaveLength(3);
+    });
+    expect(capturedOpts[2].engineSlot).toBe('black');
+    pendingResolvers.shift()?.(null); // cancelled previous
+    pendingResolvers.shift()!({
+      bestMoveUci: 'd7d6',
+      bestMoveSan: 'd6',
+      scoreCp: -20,
+      mateMoves: null,
+      depth: 5,
+      seldepth: 7,
+      nodes: 1000,
+      timeMs: 10,
+      pvUci: ['d7d6'],
+      pvSan: ['d6'],
+    });
+
+    await waitFor(() => {
+      expect(within(screen.getByLabelText('Move history')).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+    });
+    // Must NOT launch a 4th search after Step completes while paused
+    expect(capturedOpts).toHaveLength(3);
+
+    // Switching back to Pass & Play hides EvalBar again
+    fireEvent.click(screen.getByRole('button', { name: 'Pass & Play' }));
+    expect(screen.queryByRole('meter')).not.toBeInTheDocument();
+  });
 });

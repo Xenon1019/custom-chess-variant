@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { EngineAdapter } from '../engine';
 import type { NotationMode } from '../state/gameTypes';
+import { buildPgnFilename, downloadPgnFile } from '../state/pgn';
 
 export interface FenMoveIOProps {
   adapter: EngineAdapter | null;
@@ -9,7 +10,9 @@ export interface FenMoveIOProps {
   movesSan: string[];
   movesUci: string[];
   notation: NotationMode;
+  pgnText: string;
   onLoadPosition: (startFen: string, uciMoves: string[]) => void;
+  onOpenBoardEditor?: () => void;
 }
 
 async function safeCopy(text: string): Promise<boolean> {
@@ -51,12 +54,14 @@ export function FenMoveIO({
   movesSan,
   movesUci,
   notation,
+  pgnText,
   onLoadPosition,
+  onOpenBoardEditor,
 }: FenMoveIOProps) {
   const [fenInput, setFenInput] = useState('');
   const [movesInput, setMovesInput] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [copiedField, setCopiedField] = useState<'fen' | 'moves' | null>(null);
+  const [copiedField, setCopiedField] = useState<'fen' | 'moves' | 'pgn' | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -67,7 +72,7 @@ export function FenMoveIO({
     };
   }, []);
 
-  const flashCopied = (field: 'fen' | 'moves') => {
+  const flashCopied = (field: 'fen' | 'moves' | 'pgn') => {
     if (copyTimerRef.current !== null) {
       window.clearTimeout(copyTimerRef.current);
     }
@@ -98,6 +103,32 @@ export function FenMoveIO({
     } else {
       setCopiedField(null);
       setError('Clipboard copy failed — copy manually from the field.');
+    }
+  };
+
+  const handleCopyPgn = async () => {
+    if (!pgnText) {
+      return;
+    }
+    const ok = await safeCopy(pgnText);
+    if (ok) {
+      setError(null);
+      flashCopied('pgn');
+    } else {
+      setCopiedField(null);
+      setError('Clipboard copy failed — download the .pgn file instead.');
+    }
+  };
+
+  const handleDownloadPgn = () => {
+    if (!pgnText) {
+      return;
+    }
+    const ok = downloadPgnFile(pgnText, buildPgnFilename());
+    if (ok) {
+      setError(null);
+    } else {
+      setError('PGN download failed in this browser.');
     }
   };
 
@@ -255,6 +286,53 @@ export function FenMoveIO({
             }}
           >
             Import
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+            PGN Export
+          </span>
+          {onOpenBoardEditor && (
+            <button
+              type="button"
+              disabled={!adapter}
+              onClick={onOpenBoardEditor}
+              className="min-h-[44px] px-2 text-[11px] font-semibold disabled:opacity-40 lg:min-h-0 lg:px-0"
+              style={{ color: 'var(--accent-hover)' }}
+            >
+              Board Editor
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            disabled={!pgnText}
+            onClick={handleCopyPgn}
+            className="min-h-[44px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-40 lg:min-h-[36px]"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            {copiedField === 'pgn' ? 'Copied' : 'Copy PGN'}
+          </button>
+          <button
+            type="button"
+            disabled={!pgnText}
+            onClick={handleDownloadPgn}
+            className="min-h-[44px] rounded border px-3 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-40 lg:min-h-[36px]"
+            style={{
+              backgroundColor: 'var(--bg-elevated)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            Download .pgn
           </button>
         </div>
       </div>

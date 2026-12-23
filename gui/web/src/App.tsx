@@ -8,6 +8,8 @@ import {
 } from './engine';
 import { AnalysisPanel } from './components/AnalysisPanel';
 import { Board } from './components/Board/Board';
+import { BoardEditorModal } from './components/BoardEditorModal';
+import { EngineMatchPanel } from './components/EngineMatchPanel';
 import { EvalBar } from './components/EvalBar';
 import { FenMoveIO } from './components/FenMoveIO';
 import { GameSettingsPanel } from './components/GameSettingsPanel';
@@ -22,6 +24,7 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { PieceSetContext, usePieceSetLoader } from './theme/pieceSets/PieceSetContext';
 import { computeMaterialDisplay } from './state/material';
+import { formatPgnGame } from './state/pgn';
 import {
   computeUndoTargetPly,
   createInitialGameState,
@@ -39,6 +42,7 @@ import type {
   ClockTimes,
   EffectiveOutcome,
   EngineConfig,
+  EngineMatchConfig,
   GameMode,
   SideChoice,
   TimeControlConfig,
@@ -62,6 +66,7 @@ const MODE_TABS: Array<{ id: GameMode; label: string; shortLabel: string }> = [
   { id: 'play_ai', label: 'Play vs Vanguard', shortLabel: 'Play' },
   { id: 'pass_and_play', label: 'Pass & Play', shortLabel: '2P' },
   { id: 'analysis', label: 'Analysis', shortLabel: 'Analyze' },
+  { id: 'ai_vs_ai', label: 'Engine vs Engine', shortLabel: 'EvE' },
 ];
 
 export function App({ adapter: injectedAdapter }: AppProps = {}) {
@@ -73,6 +78,8 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [newGameOpen, setNewGameOpen] = useState(false);
+  const [boardEditorOpen, setBoardEditorOpen] = useState(false);
+  const [aiStepTrigger, setAiStepTrigger] = useState(0);
   const [mobileTab, setMobileTab] = useState<MobileTab>('moves');
   const [premove, setPremove] = useState<{ from: number; to: number } | null>(null);
   const [hoveredPvRank, setHoveredPvRank] = useState<number | null>(null);
@@ -197,8 +204,18 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   const hasTimeControl = state.timeControl.baseMs > 0;
   const isTimed = state.mode !== 'analysis' && hasTimeControl;
   const gameStarted =
-    state.moves.length > 0 || (state.mode === 'play_ai' && startMeta.side !== state.humanColor);
-  const clockRunning = adapterReady && isTimed && !isLiveTerminal && gameStarted;
+    state.mode === 'ai_vs_ai'
+      ? state.moves.length > 0 || state.aiMatchRunning || aiStepTrigger > 0
+      : state.moves.length > 0 ||
+        (state.mode === 'play_ai' && startMeta.side !== state.humanColor);
+  const [matchDelayActive, setMatchDelayActive] = useState(false);
+  const clockRunning =
+    adapterReady &&
+    isTimed &&
+    !isLiveTerminal &&
+    gameStarted &&
+    (state.mode !== 'ai_vs_ai' ||
+      ((state.aiMatchRunning || aiStepTrigger > 0) && !matchDelayActive));
 
   const handleTimeout = useCallback((loser: ColorCode) => {
     adapterRef.current?.cancelSearch();
@@ -276,6 +293,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       autoFlipPassAndPlay: state.autoFlipPassAndPlay,
       analysisMultiPv: state.analysisMultiPv,
       engineConfig: state.engineConfig,
+      engineMatchConfig: state.engineMatchConfig,
       timeControl: state.timeControl,
       sideChoice: state.sideChoice,
     });
@@ -288,6 +306,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     state.autoFlipPassAndPlay,
     state.analysisMultiPv,
     state.engineConfig,
+    state.engineMatchConfig,
     state.timeControl,
     state.sideChoice,
   ]);
@@ -408,6 +427,10 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     [state.startFen, state.moves, state.terminationOverride, liveSnapshot, isTimed, clockCommitMove],
   );
 
+  const handleAiStepComplete = useCallback(() => {
+    setAiStepTrigger(0);
+  }, []);
+
   const engine = useEngineController({
     adapter: activeAdapter,
     ready: adapterReady,
@@ -420,14 +443,32 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     liveSnapshot,
     humanColor: state.humanColor,
     engineConfig: state.engineConfig,
+    engineMatchConfig: state.engineMatchConfig,
     timeControl: state.timeControl,
     analysisMultiPv: state.analysisMultiPv,
     analysisRunning: state.analysisRunning,
+    aiMatchRunning: state.aiMatchRunning,
+    aiStepTrigger,
     isTerminal: isLiveTerminal,
     getClockTimes: getClockRemainingTimes,
     onEngineMove: handleEngineMove,
+    onAiStepComplete: handleAiStepComplete,
   });
   cancelSearchRef.current = engine.cancelNow;
+
+  useEffect(() => {
+    setMatchDelayActive(engine.matchDelayPending);
+  }, [engine.matchDelayPending]);
+
+  // Auto-pause Engine vs Engine when the game reaches a terminal state.
+  useEffect(() => {
+    if (state.mode === 'ai_vs_ai' && isLiveTerminal) {
+      setAiStepTrigger(0);
+      if (state.aiMatchRunning) {
+        dispatch({ type: 'SET_AI_MATCH_RUNNING', running: false });
+      }
+    }
+  }, [state.mode, isLiveTerminal, state.aiMatchRunning]);
 
   useEffect(() => {
     setHoveredPvRank(null);
@@ -524,6 +565,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
 
   const handleUndo = useCallback(() => {
     cancelSearchRef.current();
+    setAiStepTrigger(0);
     if (hasTimeControl && state.viewPly > 0 && state.moves.length > 0) {
       const targetPly = computeUndoTargetPly(state);
       const wasTimeout = state.terminationOverride?.kind === 'timeout';
@@ -538,7 +580,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   }, [hasTimeControl, state, resolveRestoredClock, restoreClockTimes]);
 
   const handleResign = useCallback(() => {
-    if (isLiveTerminal || !liveSnapshot || state.mode === 'analysis') {
+    if (isLiveTerminal || !liveSnapshot || state.mode === 'analysis' || state.mode === 'ai_vs_ai') {
       return;
     }
     cancelSearchRef.current();
@@ -555,9 +597,11 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       sideChoice: SideChoice;
       timeControl: TimeControlConfig;
       engineConfig: EngineConfig;
+      engineMatchConfig: EngineMatchConfig;
     }) => {
       const adapter = adapterRef.current;
       cancelSearchRef.current();
+      setAiStepTrigger(0);
       setPremove(null);
       adapter?.clearHash();
       const resolvedHumanColor = resolveSideChoice(config.sideChoice);
@@ -569,6 +613,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         resolvedHumanColor,
         timeControl: config.timeControl,
         engineConfig: config.engineConfig,
+        engineMatchConfig: config.engineMatchConfig,
         startFen,
       });
       setActionError(null);
@@ -583,6 +628,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   const handleLoadPosition = useCallback(
     (newStartFen: string, uciMoves: string[]) => {
       cancelSearchRef.current();
+      setAiStepTrigger(0);
       setPremove(null);
       adapterRef.current?.clearHash();
       dispatch({ type: 'LOAD_POSITION', startFen: newStartFen, uciMoves });
@@ -591,31 +637,52 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     [],
   );
 
+  const handleApplyEditorPosition = useCallback(
+    (fen: string, targetMode: GameMode) => {
+      cancelSearchRef.current();
+      setAiStepTrigger(0);
+      setPremove(null);
+      adapterRef.current?.clearHash();
+      dispatch({ type: 'LOAD_POSITION', startFen: fen, uciMoves: [], mode: targetMode });
+      setActionError(null);
+    },
+    [],
+  );
+
   const handleSetMode = useCallback((nextMode: GameMode) => {
     cancelSearchRef.current();
+    setAiStepTrigger(0);
     setPremove(null);
     dispatch({ type: 'SET_MODE', mode: nextMode });
     setActionError(null);
   }, []);
 
+  const handleToggleAiMatch = useCallback(() => {
+    setAiStepTrigger(0);
+    dispatch({ type: 'TOGGLE_AI_MATCH' });
+  }, []);
+
   const closeActiveModal = useCallback(() => {
     setRulesOpen(false);
     setNewGameOpen(false);
+    setBoardEditorOpen(false);
   }, []);
 
   useKeyboardShortcuts({
     mode: state.mode,
-    modalOpen: rulesOpen || newGameOpen,
+    modalOpen: rulesOpen || newGameOpen || boardEditorOpen,
     canToggleAnalysis:
       state.mode === 'analysis'
         ? viewSnapshot?.status.kind === 'ongoing'
         : displayedOutcome.kind === 'ongoing',
+    canToggleAiMatch: !isLiveTerminal,
     onStepBack: useCallback(() => handleStepPly(-1), [handleStepPly]),
     onStepForward: useCallback(() => handleStepPly(1), [handleStepPly]),
     onJumpStart: handleJumpStart,
     onJumpEnd: handleJumpEnd,
     onFlip: useCallback(() => dispatch({ type: 'FLIP_BOARD' }), []),
     onToggleAnalysis: useCallback(() => dispatch({ type: 'TOGGLE_ANALYSIS' }), []),
+    onToggleAiMatch: handleToggleAiMatch,
     onCloseModal: closeActiveModal,
   });
 
@@ -625,11 +692,16 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   );
 
   const isAnalysisMode = state.mode === 'analysis';
+  const isAiVsAiMode = state.mode === 'ai_vs_ai';
+  const showEvalBar = isAnalysisMode || isAiVsAiMode;
   const boardInteractive = useMemo(() => {
     if (!adapterReady || !viewSnapshot || viewSnapshot.status.kind !== 'ongoing') {
       return false;
     }
     if (state.viewPly === state.moves.length && state.terminationOverride !== null) {
+      return false;
+    }
+    if (state.mode === 'ai_vs_ai') {
       return false;
     }
     if (state.mode === 'play_ai') {
@@ -698,8 +770,51 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       }
       return `Vanguard (${state.engineConfig.evalMode.toUpperCase()})`;
     }
+    if (state.mode === 'ai_vs_ai') {
+      const cfg = color === 'w' ? state.engineMatchConfig.white : state.engineMatchConfig.black;
+      const strength = cfg.strength.charAt(0).toUpperCase() + cfg.strength.slice(1);
+      return `Vanguard ${colorName} (${cfg.evalMode.toUpperCase()} · ${strength})`;
+    }
     return colorName;
   };
+
+  const pgnText = useMemo(() => {
+    if (!adapterReady || !state.startFen) {
+      return '';
+    }
+    const nameFor = (color: ColorCode): string => {
+      if (state.mode === 'play_ai') {
+        return color === state.humanColor
+          ? 'You'
+          : `Vanguard (${state.engineConfig.evalMode.toUpperCase()})`;
+      }
+      if (state.mode === 'ai_vs_ai') {
+        const cfg = color === 'w' ? state.engineMatchConfig.white : state.engineMatchConfig.black;
+        const strength = cfg.strength.charAt(0).toUpperCase() + cfg.strength.slice(1);
+        return `Vanguard (${cfg.evalMode.toUpperCase()} ${strength})`;
+      }
+      return color === 'w' ? 'White' : 'Black';
+    };
+    return formatPgnGame({
+      startFen: state.startFen,
+      movesSan: liveSnapshot?.historySan ?? [],
+      outcome: liveOutcome,
+      mode: state.mode,
+      whiteName: nameFor('w'),
+      blackName: nameFor('b'),
+      timeControl: state.timeControl,
+    });
+  }, [
+    adapterReady,
+    state.startFen,
+    state.mode,
+    state.humanColor,
+    state.engineConfig.evalMode,
+    state.engineMatchConfig,
+    state.timeControl,
+    liveSnapshot?.historySan,
+    liveOutcome,
+  ]);
 
   const clockMsFor = (color: ColorCode): number | null => {
     if (!isTimed) {
@@ -710,7 +825,8 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
 
   const activeTurnColor = viewSnapshot?.sideToMove ?? 'w';
   const canUndo = state.viewPly > 0 && state.moves.length > 0;
-  const canResign = state.mode !== 'analysis' && !isLiveTerminal && adapterReady;
+  const canResign =
+    state.mode !== 'analysis' && state.mode !== 'ai_vs_ai' && !isLiveTerminal && adapterReady;
 
   const evalBarTerminal =
     displayedOutcome.kind === 'checkmate' ||
@@ -839,9 +955,9 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       </header>
 
       <main className="safe-pb mx-auto grid max-w-[1160px] grid-cols-1 gap-2.5 px-0 pt-2 sm:gap-3 sm:p-4 lg:grid-cols-[minmax(0,680px)_360px] lg:justify-center lg:gap-6 lg:p-5">
-        {/* Left Column: EvalBar (Analysis Mode only) + PlayerBars + Square Board */}
+        {/* Left Column: EvalBar (Analysis / Engine vs Engine) + PlayerBars + Square Board */}
         <section className="mx-auto flex w-full max-w-[680px] flex-col gap-1.5 sm:gap-2">
-          {isAnalysisMode && (
+          {showEvalBar && (
             <div className="px-2.5 sm:hidden">
               <EvalBar
                 scoreCp={engine.whiteScoreCp}
@@ -855,12 +971,12 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
 
           <div
             className={`mx-auto flex w-full flex-col gap-1.5 sm:gap-2 ${
-              isAnalysisMode
+              showEvalBar
                 ? 'sm:max-w-[676px] lg:max-w-[calc(min(70dvh,640px)+36px)]'
                 : 'sm:max-w-[640px] lg:max-w-[min(70dvh,640px)]'
             }`}
           >
-            <div className={`px-2.5 sm:px-0 ${isAnalysisMode ? 'sm:pl-9' : ''}`}>
+            <div className={`px-2.5 sm:px-0 ${showEvalBar ? 'sm:pl-9' : ''}`}>
               <PlayerBar
                 label={labelForColor(topColor)}
                 color={topColor}
@@ -868,9 +984,9 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                   displayedOutcome.kind === 'ongoing' && activeTurnColor === topColor
                 }
                 thinking={
-                  state.mode === 'play_ai' &&
                   engine.engineThinking &&
-                  topColor !== state.humanColor
+                  ((state.mode === 'play_ai' && topColor !== state.humanColor) ||
+                    (state.mode === 'ai_vs_ai' && liveSnapshot?.sideToMove === topColor))
                 }
                 clockMs={clockMsFor(topColor)}
                 lowTime={isTimed && !isLiveTerminal && (clockMsFor(topColor) ?? Infinity) < 10_000}
@@ -880,7 +996,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             </div>
 
             <div className="flex w-full items-stretch gap-2">
-              {isAnalysisMode && (
+              {showEvalBar && (
                 <div className="hidden sm:flex">
                   <EvalBar
                     scoreCp={engine.whiteScoreCp}
@@ -938,7 +1054,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               </div>
             </div>
 
-            <div className={`px-2.5 sm:px-0 ${isAnalysisMode ? 'sm:pl-9' : ''}`}>
+            <div className={`px-2.5 sm:px-0 ${showEvalBar ? 'sm:pl-9' : ''}`}>
               <PlayerBar
                 label={labelForColor(bottomColor)}
                 color={bottomColor}
@@ -946,9 +1062,9 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
                   displayedOutcome.kind === 'ongoing' && activeTurnColor === bottomColor
                 }
                 thinking={
-                  state.mode === 'play_ai' &&
                   engine.engineThinking &&
-                  bottomColor !== state.humanColor
+                  ((state.mode === 'play_ai' && bottomColor !== state.humanColor) ||
+                    (state.mode === 'ai_vs_ai' && liveSnapshot?.sideToMove === bottomColor))
                 }
                 clockMs={clockMsFor(bottomColor)}
                 lowTime={isTimed && !isLiveTerminal && (clockMsFor(bottomColor) ?? Infinity) < 10_000}
@@ -1133,7 +1249,33 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             />
           )}
 
-          {(actionError || (!isAnalysisMode && engine.searchError)) && (
+          {isAiVsAiMode && (
+            <EngineMatchPanel
+              running={state.aiMatchRunning}
+              thinking={engine.engineThinking}
+              delayPending={engine.matchDelayPending}
+              activeColor={liveSnapshot?.sideToMove ?? 'w'}
+              matchConfig={state.engineMatchConfig}
+              notation={state.notation}
+              whiteScoreCp={engine.whiteScoreCp}
+              whiteMateMoves={engine.whiteMateMoves}
+              pvLines={engine.pvLines}
+              stats={engine.analysisStats}
+              terminalStatus={liveSnapshot?.status ?? { kind: 'ongoing' }}
+              error={engine.searchError}
+              onToggleRunning={handleToggleAiMatch}
+              onStepMove={() => setAiStepTrigger((n) => n + 1)}
+              onSwapSides={() => dispatch({ type: 'SWAP_MATCH_SIDES' })}
+              onChangeMoveDelay={(moveDelayMs) =>
+                dispatch({ type: 'SET_MATCH_MOVE_DELAY', moveDelayMs })
+              }
+              onUpdateEngineConfig={(side, patch) =>
+                dispatch({ type: 'UPDATE_MATCH_ENGINE_CONFIG', side, patch })
+              }
+            />
+          )}
+
+          {(actionError || (!isAnalysisMode && !isAiVsAiMode && engine.searchError)) && (
             <div
               role="alert"
               className="rounded border px-3 py-2 text-xs"
@@ -1317,7 +1459,9 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               movesSan={liveSnapshot?.historySan ?? []}
               movesUci={liveSnapshot?.historyUci ?? state.moves}
               notation={state.notation}
+              pgnText={pgnText}
               onLoadPosition={handleLoadPosition}
+              onOpenBoardEditor={() => setBoardEditorOpen(true)}
             />
           </div>
         </aside>
@@ -1329,8 +1473,20 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         initialSideChoice={state.sideChoice}
         initialTimeControl={state.timeControl}
         initialEngineConfig={state.engineConfig}
+        initialEngineMatchConfig={state.engineMatchConfig}
         onStart={handleStartNewGame}
         onClose={() => setNewGameOpen(false)}
+      />
+
+      <BoardEditorModal
+        open={boardEditorOpen}
+        adapter={activeAdapter}
+        initialFen={viewSnapshot?.fen ?? state.startFen}
+        initialMode={state.mode}
+        initialFlipped={state.flipped}
+        themeId={state.themeId}
+        onApply={handleApplyEditorPosition}
+        onClose={() => setBoardEditorOpen(false)}
       />
 
       <RulesModal open={rulesOpen} onClose={() => setRulesOpen(false)} />

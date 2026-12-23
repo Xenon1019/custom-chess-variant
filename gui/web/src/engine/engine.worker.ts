@@ -1,21 +1,35 @@
 /// <reference lib="webworker" />
 
 import initWasm, { WasmSearcher } from '../wasm-pkg/vanguard_wasm.js';
-import type { SearchInfo, SearchResult } from './types';
+import type { EngineSlot, SearchInfo, SearchResult } from './types';
 import type { WorkerRequest, WorkerResponse } from './workerProtocol';
 
-let searcherPromise: Promise<WasmSearcher> | null = null;
+let wasmInitPromise: Promise<void> | null = null;
+const searchers: Partial<Record<EngineSlot, WasmSearcher>> = {};
 
-async function ensureSearcher(): Promise<WasmSearcher> {
-  if (!searcherPromise) {
-    searcherPromise = initWasm()
-      .then(() => new WasmSearcher(16))
+async function ensureWasmInit(): Promise<void> {
+  if (!wasmInitPromise) {
+    wasmInitPromise = initWasm()
+      .then(() => undefined)
       .catch((err) => {
-        searcherPromise = null;
+        wasmInitPromise = null;
         throw err;
       });
   }
-  return searcherPromise;
+  return wasmInitPromise;
+}
+
+async function ensureSearcher(slot: EngineSlot = 'default'): Promise<WasmSearcher> {
+  await ensureWasmInit();
+  const existing = searchers[slot];
+  if (existing) {
+    return existing;
+  }
+  // Keep combined hash memory budget at 16 MB (default 16 MB; white/black 8 MB each).
+  const hashMb = slot === 'default' ? 16 : 8;
+  const created = new WasmSearcher(hashMb);
+  searchers[slot] = created;
+  return created;
 }
 
 function post(msg: WorkerResponse): void {
@@ -27,8 +41,10 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   if (req.type === 'clearHash') {
     try {
-      const searcher = await ensureSearcher();
-      searcher.clearHash();
+      await ensureWasmInit();
+      for (const searcher of Object.values(searchers)) {
+        searcher?.clearHash();
+      }
     } catch {
       // Next search will retry initialization.
     }
@@ -36,7 +52,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   }
 
   try {
-    const searcher = await ensureSearcher();
+    const searcher = await ensureSearcher(req.engineSlot ?? 'default');
     const useNnue = req.evalMode === 'nnue';
     const rawMultiPv = req.multiPv ?? 1;
     const multiPv =

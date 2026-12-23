@@ -330,4 +330,69 @@ describe('persistence', () => {
     );
     expect(loadPersistedSettings(storage)?.pieceSetId).toBeUndefined();
   });
+
+  it('persists and sanitizes engineMatchConfig and validates ai_vs_ai games', () => {
+    const storage = createMemoryStorage();
+    const adapter = createFakeAdapter();
+
+    storage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        engineMatchConfig: {
+          white: {
+            strength: 'fast',
+            customLimitMode: 'depth',
+            customDepth: 4,
+            customMovetimeMs: 500,
+            evalMode: 'hce',
+          },
+          black: {
+            strength: 'custom',
+            customLimitMode: 'depth',
+            customDepth: 99,
+            customMovetimeMs: 1000,
+            evalMode: 'nnue',
+          },
+          moveDelayMs: 99999,
+        },
+      }),
+    );
+
+    const settings = loadPersistedSettings(storage);
+    expect(settings?.engineMatchConfig).toEqual({
+      white: {
+        strength: 'fast',
+        customLimitMode: 'depth',
+        customDepth: 4,
+        customMovetimeMs: 500,
+        evalMode: 'hce',
+      },
+      black: {
+        strength: 'custom',
+        customLimitMode: 'depth',
+        customDepth: 16,
+        customMovetimeMs: 1000,
+        evalMode: 'nnue',
+      },
+      moveDelayMs: 5000,
+    });
+
+    savePersistedGame(
+      {
+        mode: 'ai_vs_ai',
+        startFen: START_FEN,
+        moves: ['d2d3', 'd7d6'],
+        viewPly: 2,
+        humanColor: 'w',
+        flipped: false,
+        terminationOverride: null,
+      },
+      storage,
+    );
+
+    const res = loadAndValidatePersistedGame(adapter, storage);
+    expect(res.recoveredFromCorruption).toBe(false);
+    expect(res.game?.mode).toBe('ai_vs_ai');
+  });
 });

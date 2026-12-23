@@ -16,6 +16,7 @@ import type {
   AnalysisStats,
   ClockTimes,
   EngineConfig,
+  EngineMatchConfig,
   GameMode,
   TimeControlConfig,
 } from '../state/gameTypes';
@@ -42,16 +43,21 @@ export interface UseEngineControllerOptions {
   liveSnapshot: PositionSnapshot | null;
   humanColor: ColorCode;
   engineConfig: EngineConfig;
+  engineMatchConfig: EngineMatchConfig;
   timeControl: TimeControlConfig;
   analysisMultiPv: number;
   analysisRunning: boolean;
+  aiMatchRunning: boolean;
+  aiStepTrigger: number;
   isTerminal: boolean;
   getClockTimes: () => ClockTimes;
   onEngineMove: (uci: string) => void;
+  onAiStepComplete: () => void;
 }
 
 export interface UseEngineControllerResult {
   engineThinking: boolean;
+  matchDelayPending: boolean;
   searchError: string | null;
   whiteScoreCp: number | null;
   whiteMateMoves: number | null;
@@ -74,24 +80,32 @@ export function useEngineController({
   liveSnapshot,
   humanColor,
   engineConfig,
+  engineMatchConfig,
   timeControl,
   analysisMultiPv,
   analysisRunning,
+  aiMatchRunning,
+  aiStepTrigger,
   isTerminal,
   getClockTimes,
   onEngineMove,
+  onAiStepComplete,
 }: UseEngineControllerOptions): UseEngineControllerResult {
   const searchGenRef = useRef(0);
   const lastHashfullRef = useRef(0);
+  const matchDelayTimerRef = useRef<number | null>(null);
   const pvLinesByRankRef = useRef<Map<number, PvLine>>(new Map());
   const adapterRef = useRef(adapter);
   adapterRef.current = adapter;
   const onEngineMoveRef = useRef(onEngineMove);
   onEngineMoveRef.current = onEngineMove;
+  const onAiStepCompleteRef = useRef(onAiStepComplete);
+  onAiStepCompleteRef.current = onAiStepComplete;
   const getClockTimesRef = useRef(getClockTimes);
   getClockTimesRef.current = getClockTimes;
 
   const [engineThinking, setEngineThinking] = useState(false);
+  const [matchDelayPending, setMatchDelayPending] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [whiteScoreCp, setWhiteScoreCp] = useState<number | null>(null);
   const [whiteMateMoves, setWhiteMateMoves] = useState<number | null>(null);
@@ -106,15 +120,29 @@ export function useEngineController({
   const snapshotStatusKind = snapshot?.status.kind ?? 'ongoing';
   const liveSideToMove = liveSnapshot?.sideToMove ?? 'w';
   const liveStatusKind = liveSnapshot?.status.kind ?? 'ongoing';
+  const activeMatchConfig =
+    liveSideToMove === 'w' ? engineMatchConfig.white : engineMatchConfig.black;
+
+  const clearMatchDelayTimer = useCallback(() => {
+    if (matchDelayTimerRef.current !== null) {
+      window.clearTimeout(matchDelayTimerRef.current);
+      matchDelayTimerRef.current = null;
+    }
+    setMatchDelayPending(false);
+  }, []);
 
   const cancelNow = useCallback(() => {
     searchGenRef.current += 1;
+    clearMatchDelayTimer();
     adapterRef.current?.cancelSearch();
     setEngineThinking(false);
-  }, []);
+  }, [clearMatchDelayTimer]);
 
-  // Clear analysis state immediately when leaving analysis mode or switching position.
+  // Clear analysis state immediately when leaving analysis/ai_vs_ai or switching position in analysis.
   useEffect(() => {
+    if (mode === 'ai_vs_ai') {
+      return;
+    }
     pvLinesByRankRef.current.clear();
     lastHashfullRef.current = 0;
     setSearchError(null);
@@ -158,6 +186,36 @@ export function useEngineController({
     snapshotStatusKind,
     engineConfig.evalMode,
   ]);
+
+  // Reset Engine vs Engine telemetry on new session or startFen and seed initial static eval.
+  useEffect(() => {
+    if (mode !== 'ai_vs_ai') {
+      return;
+    }
+    pvLinesByRankRef.current.clear();
+    lastHashfullRef.current = 0;
+    setSearchError(null);
+    setPvLines([]);
+    setAnalysisStats(null);
+    setBestMoveArrow(null);
+    setWhiteMateMoves(null);
+
+    if (!ready || !adapter || !startFen || liveStatusKind !== 'ongoing') {
+      setWhiteScoreCp(null);
+      return;
+    }
+    try {
+      const reqMoves = fullMovesKey ? fullMovesKey.split(' ') : [];
+      const sign = liveSideToMove === 'w' ? 1 : -1;
+      const evalMode =
+        liveSideToMove === 'w' ? engineMatchConfig.white.evalMode : engineMatchConfig.black.evalMode;
+      const rawEval = adapter.staticEval(startFen, reqMoves, evalMode);
+      setWhiteScoreCp(rawEval * sign);
+    } catch {
+      setWhiteScoreCp(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, sessionId, startFen, ready, adapter]);
 
   // Trim any stale ranks immediately when analysisMultiPv shrinks (including while paused).
   useEffect(() => {
@@ -455,8 +513,188 @@ export function useEngineController({
     return arrows;
   }, [pvLines, bestMoveArrow]);
 
+  // Engine vs Engine alternating match orchestration with isolated per-side TT slots.
+  useEffect(() => {
+    if (!ready || !adapter || !startFen || !liveSnapshot) {
+      return;
+    }
+    if (mode !== 'ai_vs_ai') {
+      return;
+    }
+
+    const shouldRun =
+      !isTerminal &&
+      liveStatusKind === 'ongoing' &&
+      (aiMatchRunning || aiStepTrigger > 0);
+
+    if (!shouldRun) {
+      searchGenRef.current += 1;
+      clearMatchDelayTimer();
+      adapter.cancelSearch();
+      setEngineThinking(false);
+      return;
+    }
+
+    const gen = ++searchGenRef.current;
+    const reqMoves = fullMovesKey ? fullMovesKey.split(' ') : [];
+    const side = liveSideToMove;
+    const slot = side === 'w' ? 'white' : 'black';
+    const sign = side === 'w' ? 1 : -1;
+    const delayMs =
+      aiMatchRunning && reqMoves.length > 0 ? Math.max(0, engineMatchConfig.moveDelayMs) : 0;
+
+    setSearchError(null);
+
+    const launchSearch = () => {
+      if (searchGenRef.current !== gen) {
+        return;
+      }
+      setMatchDelayPending(false);
+      setEngineThinking(true);
+      const limits = buildSearchLimits(
+        activeMatchConfig,
+        getClockTimesRef.current(),
+        timeControl,
+        side,
+      );
+
+      adapter
+        .startSearch({
+          startFen,
+          uciMoves: reqMoves,
+          limits,
+          evalMode: activeMatchConfig.evalMode,
+          multiPv: 1,
+          engineSlot: slot,
+          onInfo: (info) => {
+            if (searchGenRef.current !== gen) {
+              return;
+            }
+            const whiteCp = normalizeZero(info.scoreCp * sign);
+            const whiteMate =
+              info.mateMoves != null ? normalizeZero(info.mateMoves * sign) : null;
+            setWhiteScoreCp(whiteCp);
+            setWhiteMateMoves(whiteMate);
+            setPvLines([
+              {
+                rank: 1,
+                scoreCp: whiteCp,
+                mateMoves: whiteMate,
+                depth: info.depth,
+                pvUci: info.pvUci,
+                pvSan: info.pvSan,
+              },
+            ]);
+            lastHashfullRef.current = info.hashfull;
+            setAnalysisStats({
+              depth: info.depth,
+              seldepth: info.seldepth,
+              nodes: info.nodes,
+              nps: info.nps,
+              timeMs: info.timeMs,
+              hashfull: info.hashfull,
+            });
+          },
+        })
+        .then((result) => {
+          if (searchGenRef.current !== gen) {
+            return;
+          }
+          setEngineThinking(false);
+          if (result) {
+            const whiteCp = normalizeZero(result.scoreCp * sign);
+            const whiteMate =
+              result.mateMoves != null ? normalizeZero(result.mateMoves * sign) : null;
+            setWhiteScoreCp(whiteCp);
+            setWhiteMateMoves(whiteMate);
+            if (result.pvUci.length > 0) {
+              setPvLines([
+                {
+                  rank: 1,
+                  scoreCp: whiteCp,
+                  mateMoves: whiteMate,
+                  depth: result.depth,
+                  pvUci: result.pvUci,
+                  pvSan: result.pvSan,
+                },
+              ]);
+            }
+            setAnalysisStats({
+              depth: result.depth,
+              seldepth: result.seldepth,
+              nodes: result.nodes,
+              nps:
+                result.timeMs > 0
+                  ? Math.round((result.nodes * 1000) / result.timeMs)
+                  : result.nodes,
+              timeMs: result.timeMs,
+              hashfull: lastHashfullRef.current,
+            });
+            if (result.bestMoveUci) {
+              onEngineMoveRef.current(result.bestMoveUci);
+            }
+          }
+          if (!aiMatchRunning && aiStepTrigger > 0) {
+            onAiStepCompleteRef.current();
+          }
+        })
+        .catch((err: unknown) => {
+          if (searchGenRef.current !== gen) {
+            return;
+          }
+          setEngineThinking(false);
+          setSearchError(err instanceof Error ? err.message : String(err));
+          if (!aiMatchRunning && aiStepTrigger > 0) {
+            onAiStepCompleteRef.current();
+          }
+        });
+    };
+
+    if (delayMs > 0) {
+      setMatchDelayPending(true);
+      setEngineThinking(false);
+      matchDelayTimerRef.current = window.setTimeout(() => {
+        matchDelayTimerRef.current = null;
+        launchSearch();
+      }, delayMs);
+    } else {
+      launchSearch();
+    }
+
+    return () => {
+      if (searchGenRef.current === gen) {
+        searchGenRef.current += 1;
+        clearMatchDelayTimer();
+        adapter.cancelSearch();
+        setEngineThinking(false);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    ready,
+    adapter,
+    sessionId,
+    mode,
+    startFen,
+    fullMovesKey,
+    liveSideToMove,
+    liveStatusKind,
+    isTerminal,
+    aiMatchRunning,
+    aiStepTrigger,
+    engineMatchConfig.moveDelayMs,
+    activeMatchConfig.strength,
+    activeMatchConfig.customLimitMode,
+    activeMatchConfig.customDepth,
+    activeMatchConfig.customMovetimeMs,
+    activeMatchConfig.evalMode,
+    timeControl.baseMs,
+    timeControl.incMs,
+  ]);
+
   return {
     engineThinking,
+    matchDelayPending,
     searchError,
     whiteScoreCp,
     whiteMateMoves,

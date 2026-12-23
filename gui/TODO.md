@@ -51,11 +51,11 @@ Specification: [SPEC.md](SPEC.md) · Architecture: [ARCHITECTURE.md](ARCHITECTUR
 - [x] PWA "Update available — Reload" prompt (`gui/web/src/hooks/usePwaUpdate.ts`, `App.tsx`)
 - [x] `MultiPV` analysis lines UI (`1..5` lines selector, White-anchored eval bar, ranked board arrows, hover highlight, click-to-play, persisted count; `gui/wasm/`, `gui/web/src/{engine,state,hooks,components}/`)
 - [x] Lazy-loaded SVGO-optimized Lichess piece sets (`chessnut`, `spatial`, `fantasy`, `celtic`, `kiwen-suwi` + inline `classic` fallback; repeatable `pieces:sync` pipeline, isolated `<img>` data-URI chunks, Workbox `CacheFirst` runtime caching; `gui/scripts/{piece-sets.config.json,import-piece-sets.mjs}`, `gui/web/src/theme/pieceSets/`)
+- [x] PGN export: copy PGN text and download `.pgn` file with Vanguard headers (`Variant`, `SetUp`, `FEN`, `TimeControl`, `Termination`) and SAN movetext (`gui/web/src/state/pgn.ts`, `gui/web/src/components/FenMoveIO.tsx`)
+- [x] Visual Board Editor: interactive palette/move/erase/drag editor modal with presets, metadata inputs, and live `vanguard-wasm` validation (`gui/web/src/state/boardEditor.ts`, `gui/web/src/components/BoardEditorModal.tsx`)
+- [x] Engine vs Engine mode (`ai_vs_ai`): isolated per-side TT slots (`8 MB` each), Start/Pause/Step/Swap Sides/Move Delay, live telemetry & EvalBar (`gui/web/src/engine/engine.worker.ts`, `gui/web/src/components/EngineMatchPanel.tsx`, `gui/web/src/hooks/useEngineController.ts`)
 
 ## Deferred GUI Backlog (Post-v1)
 
-- Engine vs Engine mode (e.g., NNUE vs HCE)
-- Visual Board Editor
 - Nested variation trees
 - Native PC `EngineAdapter` backend (local bridge or Tauri v2)
-- PGN export (download `.pgn` file and copy PGN text)

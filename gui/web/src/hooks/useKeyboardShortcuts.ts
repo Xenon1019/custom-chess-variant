@@ -5,12 +5,14 @@ export interface UseKeyboardShortcutsOptions {
   mode: GameMode;
   modalOpen: boolean;
   canToggleAnalysis?: boolean;
+  canToggleAiMatch?: boolean;
   onStepBack: () => void;
   onStepForward: () => void;
   onJumpStart: () => void;
   onJumpEnd: () => void;
   onFlip: () => void;
   onToggleAnalysis: () => void;
+  onToggleAiMatch?: () => void;
   onCloseModal: () => void;
 }
 
@@ -42,12 +44,14 @@ export function useKeyboardShortcuts({
   mode,
   modalOpen,
   canToggleAnalysis = true,
+  canToggleAiMatch = true,
   onStepBack,
   onStepForward,
   onJumpStart,
   onJumpEnd,
   onFlip,
   onToggleAnalysis,
+  onToggleAiMatch,
   onCloseModal,
 }: UseKeyboardShortcutsOptions): void {
   useEffect(() => {
@@ -99,9 +103,14 @@ export function useKeyboardShortcuts({
           onFlip();
           break;
         case ' ':
-          if (mode === 'analysis' && canToggleAnalysis && !inGrid && !isButtonTarget(e.target)) {
-            e.preventDefault();
-            onToggleAnalysis();
+          if (!inGrid && !isButtonTarget(e.target)) {
+            if (mode === 'analysis' && canToggleAnalysis) {
+              e.preventDefault();
+              onToggleAnalysis();
+            } else if (mode === 'ai_vs_ai' && canToggleAiMatch && onToggleAiMatch) {
+              e.preventDefault();
+              onToggleAiMatch();
+            }
           }
           break;
         default:
@@ -115,12 +124,14 @@ export function useKeyboardShortcuts({
     mode,
     modalOpen,
     canToggleAnalysis,
+    canToggleAiMatch,
     onStepBack,
     onStepForward,
     onJumpStart,
     onJumpEnd,
     onFlip,
     onToggleAnalysis,
+    onToggleAiMatch,
     onCloseModal,
   ]);
 }

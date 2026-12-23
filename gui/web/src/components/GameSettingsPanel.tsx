@@ -215,7 +215,7 @@ export function GameSettingsPanel({
         </div>
       )}
 
-      {mode !== 'pass_and_play' && (
+      {(mode === 'play_ai' || mode === 'analysis') && (
         <div
           className={`flex items-center justify-between gap-2 ${
             mode === 'analysis' ? 'lg:hidden' : ''

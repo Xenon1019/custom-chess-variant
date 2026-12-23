@@ -1,4 +1,4 @@
-import type { EvalMode, SearchInfo, SearchLimits, SearchResult } from './types';
+import type { EngineSlot, EvalMode, SearchInfo, SearchLimits, SearchResult } from './types';
 
 export type WorkerRequest =
   | {
@@ -9,6 +9,7 @@ export type WorkerRequest =
       limits: SearchLimits;
       evalMode: EvalMode;
       multiPv?: number;
+      engineSlot?: EngineSlot;
     }
   | {
       type: 'clearHash';

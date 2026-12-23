@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useModalFocus } from '../hooks/useModalFocus';
 import { clampDepth, clampMovetimeMs } from '../state/gameReducer';
 import {
+  MATCH_MOVE_DELAY_OPTIONS,
   TIME_CONTROL_PRESETS,
   type EngineConfig,
+  type EngineMatchConfig,
   type GameMode,
   type SideChoice,
   type StrengthPreset,
@@ -17,11 +19,13 @@ export interface NewGameModalProps {
   initialSideChoice: SideChoice;
   initialTimeControl: TimeControlConfig;
   initialEngineConfig: EngineConfig;
+  initialEngineMatchConfig: EngineMatchConfig;
   onStart: (config: {
     mode: GameMode;
     sideChoice: SideChoice;
     timeControl: TimeControlConfig;
     engineConfig: EngineConfig;
+    engineMatchConfig: EngineMatchConfig;
   }) => void;
   onClose: () => void;
 }
@@ -32,6 +36,7 @@ export function NewGameModal({
   initialSideChoice,
   initialTimeControl,
   initialEngineConfig,
+  initialEngineMatchConfig,
   onStart,
   onClose,
 }: NewGameModalProps) {
@@ -48,6 +53,7 @@ export function NewGameModal({
     String(Math.round(initialTimeControl.incMs / 1000)),
   );
   const [engineConfig, setEngineConfig] = useState<EngineConfig>(initialEngineConfig);
+  const [matchConfig, setMatchConfig] = useState<EngineMatchConfig>(initialEngineMatchConfig);
   const [customDepthDraft, setCustomDepthDraft] = useState(
     String(initialEngineConfig.customDepth),
   );
@@ -65,10 +71,18 @@ export function NewGameModal({
       );
       setCustomIncSecDraft(String(Math.round(initialTimeControl.incMs / 1000)));
       setEngineConfig(initialEngineConfig);
+      setMatchConfig(initialEngineMatchConfig);
       setCustomDepthDraft(String(initialEngineConfig.customDepth));
       setCustomMovetimeDraft(String(initialEngineConfig.customMovetimeMs));
     }
-  }, [open, initialMode, initialSideChoice, initialTimeControl, initialEngineConfig]);
+  }, [
+    open,
+    initialMode,
+    initialSideChoice,
+    initialTimeControl,
+    initialEngineConfig,
+    initialEngineMatchConfig,
+  ]);
 
   if (!open) {
     return null;
@@ -111,7 +125,13 @@ export function NewGameModal({
             }
           : TIME_CONTROL_PRESETS[tcPreset];
 
-    onStart({ mode, sideChoice, timeControl, engineConfig: finalEngineConfig });
+    onStart({
+      mode,
+      sideChoice,
+      timeControl,
+      engineConfig: finalEngineConfig,
+      engineMatchConfig: matchConfig,
+    });
     onClose();
   };
 
@@ -150,12 +170,13 @@ export function NewGameModal({
             <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
               Mode
             </span>
-            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Game mode">
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4" role="group" aria-label="Game mode">
               {(
                 [
                   { id: 'play_ai', label: 'vs Vanguard' },
                   { id: 'pass_and_play', label: 'Pass & Play' },
                   { id: 'analysis', label: 'Analysis' },
+                  { id: 'ai_vs_ai', label: 'Engine vs Engine' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -279,7 +300,7 @@ export function NewGameModal({
             </div>
           )}
 
-          {mode !== 'pass_and_play' && (
+          {(mode === 'play_ai' || mode === 'analysis') && (
             <div className="grid grid-cols-2 gap-3">
               {mode === 'play_ai' && (
                 <label className="flex flex-col gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -325,6 +346,119 @@ export function NewGameModal({
                 >
                   <option value="nnue">NNUE</option>
                   <option value="hce">HCE (Classical)</option>
+                </select>
+              </label>
+            </div>
+          )}
+
+          {mode === 'ai_vs_ai' && (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                  Engines
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMatchConfig((prev) => ({
+                      ...prev,
+                      white: prev.black,
+                      black: prev.white,
+                    }))
+                  }
+                  className="min-h-[36px] rounded border px-2.5 text-xs font-semibold hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  Swap Sides
+                </button>
+              </div>
+              {(['white', 'black'] as const).map((sideKey) => {
+                const sideCfg = matchConfig[sideKey];
+                const label = sideKey === 'white' ? 'White' : 'Black';
+                return (
+                  <div key={sideKey} className="grid grid-cols-2 gap-2">
+                    <label className="flex flex-col gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {label} Eval
+                      <select
+                        aria-label={`${label} match evaluation`}
+                        value={sideCfg.evalMode}
+                        onChange={(e) =>
+                          setMatchConfig((prev) => ({
+                            ...prev,
+                            [sideKey]: {
+                              ...prev[sideKey],
+                              evalMode: e.target.value as 'nnue' | 'hce',
+                            },
+                          }))
+                        }
+                        className="min-h-[44px] rounded border px-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[38px]"
+                        style={{
+                          backgroundColor: 'var(--bg-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <option value="nnue">NNUE</option>
+                        <option value="hce">HCE (Classical)</option>
+                      </select>
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                      {label} Strength
+                      <select
+                        aria-label={`${label} match strength`}
+                        value={sideCfg.strength}
+                        onChange={(e) =>
+                          setMatchConfig((prev) => ({
+                            ...prev,
+                            [sideKey]: {
+                              ...prev[sideKey],
+                              strength: e.target.value as StrengthPreset,
+                            },
+                          }))
+                        }
+                        className="min-h-[44px] rounded border px-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[38px]"
+                        style={{
+                          backgroundColor: 'var(--bg-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <option value="fast">Fast</option>
+                        <option value="medium">Medium</option>
+                        <option value="strong">Strong</option>
+                        <option value="custom">Custom</option>
+                      </select>
+                    </label>
+                  </div>
+                );
+              })}
+              <label className="flex items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                Move Delay
+                <select
+                  aria-label="Match move delay"
+                  value={matchConfig.moveDelayMs}
+                  onChange={(e) =>
+                    setMatchConfig((prev) => ({
+                      ...prev,
+                      moveDelayMs: Number(e.target.value),
+                    }))
+                  }
+                  className="min-h-[44px] rounded border px-2 text-xs font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] lg:min-h-[36px]"
+                  style={{
+                    backgroundColor: 'var(--bg-elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {MATCH_MOVE_DELAY_OPTIONS.map((ms) => (
+                    <option key={ms} value={ms}>
+                      {ms === 0 ? 'Instant (0ms)' : `${ms}ms`}
+                    </option>
+                  ))}
                 </select>
               </label>
             </div>

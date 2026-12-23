@@ -1,4 +1,5 @@
 import type {
+  EngineSlot,
   EvalMode,
   ParsedMoves,
   PositionSnapshot,
@@ -13,6 +14,7 @@ export interface SearchOptions {
   limits: SearchLimits;
   evalMode: EvalMode;
   multiPv?: number;
+  engineSlot?: EngineSlot;
   onInfo?: (info: SearchInfo) => void;
 }
 

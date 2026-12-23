@@ -4,11 +4,14 @@ import type { PieceSetId } from '../theme/pieceSets';
 import {
   DEFAULT_ANALYSIS_MULTI_PV,
   DEFAULT_ENGINE_CONFIG,
+  DEFAULT_ENGINE_MATCH_CONFIG,
+  DEFAULT_MATCH_MOVE_DELAY_MS,
   DEFAULT_TIME_CONTROL,
   MAX_ANALYSIS_MULTI_PV,
   MIN_ANALYSIS_MULTI_PV,
   type ClockTimes,
   type EngineConfig,
+  type EngineMatchConfig,
   type GameMode,
   type GameState,
   type NotationMode,
@@ -34,10 +37,11 @@ export type GameAction =
       resolvedHumanColor?: ColorCode;
       timeControl?: TimeControlConfig;
       engineConfig?: EngineConfig;
+      engineMatchConfig?: EngineMatchConfig;
       startFen?: string;
     }
   | { type: 'SET_MODE'; mode: GameMode }
-  | { type: 'LOAD_POSITION'; startFen: string; uciMoves?: string[] }
+  | { type: 'LOAD_POSITION'; startFen: string; uciMoves?: string[]; mode?: GameMode }
   | { type: 'RESIGN'; loser: ColorCode }
   | { type: 'FLAG_TIMEOUT'; loser: ColorCode }
   | { type: 'FLIP_BOARD' }
@@ -48,10 +52,15 @@ export type GameAction =
   | { type: 'SET_SOUND_MUTED'; muted: boolean }
   | { type: 'TOGGLE_AUTO_FLIP_PASS_AND_PLAY' }
   | { type: 'UPDATE_ENGINE_CONFIG'; patch: Partial<EngineConfig> }
+  | { type: 'UPDATE_MATCH_ENGINE_CONFIG'; side: ColorCode; patch: Partial<EngineConfig> }
+  | { type: 'SWAP_MATCH_SIDES' }
+  | { type: 'SET_MATCH_MOVE_DELAY'; moveDelayMs: number }
   | { type: 'UPDATE_TIME_CONTROL'; timeControl: TimeControlConfig }
   | { type: 'SET_ANALYSIS_MULTI_PV'; count: number }
   | { type: 'TOGGLE_ANALYSIS' }
   | { type: 'SET_ANALYSIS_RUNNING'; running: boolean }
+  | { type: 'TOGGLE_AI_MATCH' }
+  | { type: 'SET_AI_MATCH_RUNNING'; running: boolean }
   | {
       type: 'HYDRATE_GAME';
       mode: GameMode;
@@ -85,18 +94,45 @@ export function clampAnalysisMultiPv(count: number): number {
   return Math.max(MIN_ANALYSIS_MULTI_PV, Math.min(MAX_ANALYSIS_MULTI_PV, Math.round(count)));
 }
 
+export function clampMatchMoveDelayMs(ms: number): number {
+  if (!Number.isFinite(ms)) {
+    return DEFAULT_MATCH_MOVE_DELAY_MS;
+  }
+  return Math.max(0, Math.min(5000, Math.round(ms)));
+}
+
+function normalizeEngineConfig(config: EngineConfig): EngineConfig {
+  return {
+    ...DEFAULT_ENGINE_CONFIG,
+    ...config,
+    customDepth: clampDepth(config.customDepth),
+    customMovetimeMs: clampMovetimeMs(config.customMovetimeMs),
+  };
+}
+
+function normalizeEngineMatchConfig(config?: Partial<EngineMatchConfig>): EngineMatchConfig {
+  return {
+    white: config?.white
+      ? normalizeEngineConfig(config.white)
+      : { ...DEFAULT_ENGINE_MATCH_CONFIG.white },
+    black: config?.black
+      ? normalizeEngineConfig(config.black)
+      : { ...DEFAULT_ENGINE_MATCH_CONFIG.black },
+    moveDelayMs:
+      typeof config?.moveDelayMs === 'number'
+        ? clampMatchMoveDelayMs(config.moveDelayMs)
+        : DEFAULT_ENGINE_MATCH_CONFIG.moveDelayMs,
+  };
+}
+
 export function createInitialGameState(
   startFen = '',
   initialSettings?: Partial<PersistedSettingsV1> | null,
 ): GameState {
   const engineConfig: EngineConfig = initialSettings?.engineConfig
-    ? {
-        ...DEFAULT_ENGINE_CONFIG,
-        ...initialSettings.engineConfig,
-        customDepth: clampDepth(initialSettings.engineConfig.customDepth),
-        customMovetimeMs: clampMovetimeMs(initialSettings.engineConfig.customMovetimeMs),
-      }
+    ? normalizeEngineConfig(initialSettings.engineConfig)
     : { ...DEFAULT_ENGINE_CONFIG };
+  const engineMatchConfig = normalizeEngineMatchConfig(initialSettings?.engineMatchConfig);
   const timeControl: TimeControlConfig = initialSettings?.timeControl
     ? { ...initialSettings.timeControl }
     : { ...DEFAULT_TIME_CONTROL };
@@ -109,6 +145,7 @@ export function createInitialGameState(
     humanColor: 'w',
     sideChoice: initialSettings?.sideChoice ?? 'w',
     engineConfig,
+    engineMatchConfig,
     timeControl,
     notation: initialSettings?.notation ?? 'san',
     flipped: false,
@@ -120,6 +157,7 @@ export function createInitialGameState(
       initialSettings?.analysisMultiPv ?? DEFAULT_ANALYSIS_MULTI_PV,
     ),
     analysisRunning: false,
+    aiMatchRunning: false,
     terminationOverride: null,
     restoredClockTimes: null,
     gameSessionId: 0,
@@ -231,6 +269,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
           state.mode === 'pass_and_play' && state.autoFlipPassAndPlay
             ? flippedForPassAndPlay(state.startFen, nextMoves.length)
             : state.flipped,
+        aiMatchRunning: false,
         terminationOverride: null,
       };
     }
@@ -242,12 +281,11 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         action.resolvedHumanColor ??
         (nextSideChoice === 'b' ? 'b' : 'w');
       const nextEngineConfig: EngineConfig = action.engineConfig
-        ? {
-            ...action.engineConfig,
-            customDepth: clampDepth(action.engineConfig.customDepth),
-            customMovetimeMs: clampMovetimeMs(action.engineConfig.customMovetimeMs),
-          }
+        ? normalizeEngineConfig(action.engineConfig)
         : state.engineConfig;
+      const nextEngineMatchConfig: EngineMatchConfig = action.engineMatchConfig
+        ? normalizeEngineMatchConfig(action.engineMatchConfig)
+        : state.engineMatchConfig;
       const nextTimeControl = action.timeControl ?? state.timeControl;
       const nextStartFen = action.startFen ?? state.startFen;
 
@@ -260,6 +298,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         sideChoice: nextSideChoice,
         humanColor: nextHumanColor,
         engineConfig: nextEngineConfig,
+        engineMatchConfig: nextEngineMatchConfig,
         timeControl: nextTimeControl,
         flipped:
           nextMode === 'play_ai'
@@ -268,6 +307,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
               ? flippedForPassAndPlay(nextStartFen, 0)
               : false,
         analysisRunning: nextMode === 'analysis',
+        aiMatchRunning: nextMode === 'ai_vs_ai',
         terminationOverride: null,
         restoredClockTimes: null,
         gameSessionId: state.gameSessionId + 1,
@@ -286,20 +326,28 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
             ? flippedForPassAndPlay(state.startFen, state.viewPly)
             : state.flipped,
         analysisRunning: action.mode === 'analysis',
+        aiMatchRunning: false,
       };
     }
 
     case 'LOAD_POSITION': {
+      const nextMode = action.mode ?? state.mode;
       const nextMoves = action.uciMoves ? [...action.uciMoves] : [];
+      const nextFlipped =
+        nextMode === 'pass_and_play' && state.autoFlipPassAndPlay
+          ? flippedForPassAndPlay(action.startFen, nextMoves.length)
+          : nextMode === 'play_ai' && action.mode !== undefined
+            ? state.humanColor === 'b'
+            : state.flipped;
       return {
         ...state,
+        mode: nextMode,
         startFen: action.startFen,
         moves: nextMoves,
         viewPly: nextMoves.length,
-        flipped:
-          state.mode === 'pass_and_play' && state.autoFlipPassAndPlay
-            ? flippedForPassAndPlay(action.startFen, nextMoves.length)
-            : state.flipped,
+        flipped: nextFlipped,
+        analysisRunning: action.mode !== undefined ? nextMode === 'analysis' : state.analysisRunning,
+        aiMatchRunning: false,
         terminationOverride: null,
         restoredClockTimes: null,
         gameSessionId: state.gameSessionId + 1,
@@ -314,6 +362,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
           winner: action.loser === 'w' ? 'b' : 'w',
         },
         analysisRunning: false,
+        aiMatchRunning: false,
       };
 
     case 'FLAG_TIMEOUT':
@@ -324,6 +373,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
           winner: action.loser === 'w' ? 'b' : 'w',
         },
         analysisRunning: false,
+        aiMatchRunning: false,
       };
 
     case 'FLIP_BOARD':
@@ -376,16 +426,53 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         flipped: action.flipped,
         terminationOverride: action.terminationOverride,
         analysisRunning: action.mode === 'analysis' && action.terminationOverride === null,
+        aiMatchRunning: false,
         restoredClockTimes: action.clockTimes ? { ...action.clockTimes } : null,
         gameSessionId: state.gameSessionId + 1,
       };
     }
 
     case 'UPDATE_ENGINE_CONFIG': {
-      const merged: EngineConfig = { ...state.engineConfig, ...action.patch };
-      merged.customDepth = clampDepth(merged.customDepth);
-      merged.customMovetimeMs = clampMovetimeMs(merged.customMovetimeMs);
+      const merged = normalizeEngineConfig({ ...state.engineConfig, ...action.patch });
       return { ...state, engineConfig: merged };
+    }
+
+    case 'UPDATE_MATCH_ENGINE_CONFIG': {
+      const sideKey = action.side === 'w' ? 'white' : 'black';
+      const updated = normalizeEngineConfig({
+        ...state.engineMatchConfig[sideKey],
+        ...action.patch,
+      });
+      return {
+        ...state,
+        engineMatchConfig: {
+          ...state.engineMatchConfig,
+          [sideKey]: updated,
+        },
+      };
+    }
+
+    case 'SWAP_MATCH_SIDES':
+      return {
+        ...state,
+        engineMatchConfig: {
+          ...state.engineMatchConfig,
+          white: state.engineMatchConfig.black,
+          black: state.engineMatchConfig.white,
+        },
+      };
+
+    case 'SET_MATCH_MOVE_DELAY': {
+      const clamped = clampMatchMoveDelayMs(action.moveDelayMs);
+      return state.engineMatchConfig.moveDelayMs === clamped
+        ? state
+        : {
+            ...state,
+            engineMatchConfig: {
+              ...state.engineMatchConfig,
+              moveDelayMs: clamped,
+            },
+          };
     }
 
     case 'UPDATE_TIME_CONTROL':
@@ -405,6 +492,14 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       return state.analysisRunning === action.running
         ? state
         : { ...state, analysisRunning: action.running };
+
+    case 'TOGGLE_AI_MATCH':
+      return { ...state, aiMatchRunning: !state.aiMatchRunning };
+
+    case 'SET_AI_MATCH_RUNNING':
+      return state.aiMatchRunning === action.running
+        ? state
+        : { ...state, aiMatchRunning: action.running };
   }
 }
 

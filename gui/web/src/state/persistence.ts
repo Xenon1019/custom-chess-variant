@@ -1,11 +1,18 @@
 import type { ColorCode, EngineAdapter } from '../engine';
 import type { BoardThemeId } from '../theme/boardThemes';
 import { VALID_PIECE_SET_IDS, type PieceSetId } from '../theme/pieceSets';
-import { clampAnalysisMultiPv, clampDepth, clampMovetimeMs } from './gameReducer';
 import {
+  clampAnalysisMultiPv,
+  clampDepth,
+  clampMatchMoveDelayMs,
+  clampMovetimeMs,
+} from './gameReducer';
+import {
+  DEFAULT_ENGINE_MATCH_CONFIG,
   TIME_CONTROL_PRESETS,
   type ClockTimes,
   type EngineConfig,
+  type EngineMatchConfig,
   type GameMode,
   type NotationMode,
   type SideChoice,
@@ -28,6 +35,7 @@ export interface PersistedSettingsV1 {
   autoFlipPassAndPlay?: boolean;
   analysisMultiPv?: number;
   engineConfig: EngineConfig;
+  engineMatchConfig?: EngineMatchConfig;
   timeControl: TimeControlConfig;
   sideChoice: SideChoice;
 }
@@ -68,6 +76,7 @@ const VALID_GAME_MODES: ReadonlySet<string> = new Set<GameMode>([
   'play_ai',
   'pass_and_play',
   'analysis',
+  'ai_vs_ai',
 ]);
 const VALID_STRENGTHS: ReadonlySet<string> = new Set<StrengthPreset>([
   'fast',
@@ -166,6 +175,19 @@ function sanitizeEngineConfig(raw: unknown): EngineConfig | undefined {
     customMovetimeMs,
     evalMode,
   };
+}
+
+function sanitizeEngineMatchConfig(raw: unknown): EngineMatchConfig | undefined {
+  if (!isRecord(raw)) {
+    return undefined;
+  }
+  const white = sanitizeEngineConfig(raw.white) ?? { ...DEFAULT_ENGINE_MATCH_CONFIG.white };
+  const black = sanitizeEngineConfig(raw.black) ?? { ...DEFAULT_ENGINE_MATCH_CONFIG.black };
+  const moveDelayMs =
+    typeof raw.moveDelayMs === 'number' && Number.isFinite(raw.moveDelayMs)
+      ? clampMatchMoveDelayMs(raw.moveDelayMs)
+      : DEFAULT_ENGINE_MATCH_CONFIG.moveDelayMs;
+  return { white, black, moveDelayMs };
 }
 
 const MAX_BASE_TIME_MS = 180 * 60_000;
@@ -290,6 +312,10 @@ export function loadPersistedSettings(
   const engineConfig = sanitizeEngineConfig(parsed.engineConfig);
   if (engineConfig) {
     out.engineConfig = engineConfig;
+  }
+  const engineMatchConfig = sanitizeEngineMatchConfig(parsed.engineMatchConfig);
+  if (engineMatchConfig) {
+    out.engineMatchConfig = engineMatchConfig;
   }
   const timeControl = sanitizeTimeControl(parsed.timeControl);
   if (timeControl) {

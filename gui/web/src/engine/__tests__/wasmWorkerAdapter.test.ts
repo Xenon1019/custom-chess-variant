@@ -125,6 +125,12 @@ describe('WasmWorkerAdapter', () => {
       uciMoves: [],
       limits: { maxDepth: 10 },
       evalMode: 'nnue',
+      engineSlot: 'white',
+    });
+
+    expect(workers[0].posted[0]).toMatchObject({
+      type: 'search',
+      engineSlot: 'white',
     });
 
     adapter.cancelSearch();

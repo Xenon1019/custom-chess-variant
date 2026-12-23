@@ -257,4 +257,71 @@ describe('gameReducer', () => {
     const sameRef = gameReducer(state, { type: 'SET_ANALYSIS_MULTI_PV', count: 3 });
     expect(sameRef).toBe(state);
   });
+
+  it('handles ai_vs_ai match config, swap sides, delay clamping, undo auto-pause, hydrate pause, and LOAD_POSITION mode switch', () => {
+    let state = createInitialGameState(START_FEN);
+    expect(state.aiMatchRunning).toBe(false);
+    expect(state.engineMatchConfig.white.evalMode).toBe('nnue');
+    expect(state.engineMatchConfig.black.evalMode).toBe('hce');
+
+    state = gameReducer(state, {
+      type: 'NEW_GAME',
+      mode: 'ai_vs_ai',
+      startFen: START_FEN,
+    });
+    expect(state.mode).toBe('ai_vs_ai');
+    expect(state.aiMatchRunning).toBe(true);
+
+    state = gameReducer(state, {
+      type: 'UPDATE_MATCH_ENGINE_CONFIG',
+      side: 'w',
+      patch: { strength: 'custom', customDepth: 99 },
+    });
+    expect(state.engineMatchConfig.white.customDepth).toBe(16);
+
+    state = gameReducer(state, { type: 'SWAP_MATCH_SIDES' });
+    expect(state.engineMatchConfig.white.evalMode).toBe('hce');
+    expect(state.engineMatchConfig.black.evalMode).toBe('nnue');
+    expect(state.engineMatchConfig.black.customDepth).toBe(16);
+
+    state = gameReducer(state, { type: 'SET_MATCH_MOVE_DELAY', moveDelayMs: 99_999 });
+    expect(state.engineMatchConfig.moveDelayMs).toBe(5000);
+    state = gameReducer(state, { type: 'SET_MATCH_MOVE_DELAY', moveDelayMs: -10 });
+    expect(state.engineMatchConfig.moveDelayMs).toBe(0);
+
+    // Undo pauses ai_vs_ai automatically
+    state = gameReducer(state, { type: 'APPEND_ENGINE_MOVE', uci: 'd2d3' });
+    expect(state.aiMatchRunning).toBe(true);
+    state = gameReducer(state, { type: 'UNDO' });
+    expect(state.aiMatchRunning).toBe(false);
+    expect(state.moves).toEqual([]);
+
+    // Toggle running
+    state = gameReducer(state, { type: 'TOGGLE_AI_MATCH' });
+    expect(state.aiMatchRunning).toBe(true);
+
+    // Hydrate never auto-starts Engine vs Engine
+    state = gameReducer(state, {
+      type: 'HYDRATE_GAME',
+      mode: 'ai_vs_ai',
+      startFen: START_FEN,
+      moves: ['d2d3'],
+      viewPly: 1,
+      humanColor: 'w',
+      flipped: false,
+      terminationOverride: null,
+    });
+    expect(state.aiMatchRunning).toBe(false);
+
+    // LOAD_POSITION with target mode switches cleanly
+    state = gameReducer(state, {
+      type: 'LOAD_POSITION',
+      startFen: '4k3/8/8/8/8/8/8/3K4 w - - 0 1',
+      mode: 'analysis',
+    });
+    expect(state.mode).toBe('analysis');
+    expect(state.analysisRunning).toBe(true);
+    expect(state.aiMatchRunning).toBe(false);
+    expect(state.moves).toEqual([]);
+  });
 });
