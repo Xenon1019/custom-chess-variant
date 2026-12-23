@@ -1223,4 +1223,209 @@ describe('App (Phase G3)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pass & Play' }));
     expect(screen.queryByRole('meter')).not.toBeInTheDocument();
   });
+
+  it('creates, navigates, promotes, and deletes nested variations in Analysis mode', async () => {
+    const customSan: Record<string, string> = {
+      ...SAN_MAP,
+      e2e3: 'e3',
+    };
+    const { adapter } = createMockAdapter({
+      inspectPosition: vi.fn((fen: string, uciMoves: string[]): PositionSnapshot => {
+        const snap = makeSnapshot(fen, uciMoves);
+        const board = buildBaseBoard();
+        board[12] = { color: 'w', piece: 'p' }; // e2
+        board[52] = { color: 'b', piece: 'p' }; // e7
+        const legalMoves =
+          snap.sideToMove === 'w'
+            ? [
+                {
+                  uci: 'd2d3',
+                  san: 'd3',
+                  from: 11,
+                  to: 19,
+                  isCapture: false,
+                  isPromo: false,
+                  promoPiece: null,
+                },
+                {
+                  uci: 'e2e3',
+                  san: 'e3',
+                  from: 12,
+                  to: 20,
+                  isCapture: false,
+                  isPromo: false,
+                  promoPiece: null,
+                },
+              ]
+            : [
+                {
+                  uci: 'd7d6',
+                  san: 'd6',
+                  from: 51,
+                  to: 43,
+                  isCapture: false,
+                  isPromo: false,
+                  promoPiece: null,
+                },
+                {
+                  uci: 'e7e6',
+                  san: 'e6',
+                  from: 52,
+                  to: 44,
+                  isCapture: false,
+                  isPromo: false,
+                  promoPiece: null,
+                },
+              ];
+        return {
+          ...snap,
+          board,
+          legalMoves,
+          historySan: uciMoves.map((m) => customSan[m] ?? m),
+        };
+      }),
+    });
+
+    const { container } = render(<App adapter={adapter} />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Analysis' })).toBeInTheDocument();
+    });
+
+    const playSquares = (from: string, to: string) => {
+      fireEvent.pointerDown(container.querySelector(`[data-square="${from}"]`)!, {
+        button: 0,
+        pointerId: 1,
+      });
+      fireEvent.pointerDown(container.querySelector(`[data-square="${to}"]`)!, {
+        button: 0,
+        pointerId: 2,
+      });
+    };
+
+    fireEvent.click(screen.getByRole('button', { name: 'Analysis' }));
+    playSquares('d2', 'd3');
+    playSquares('d7', 'd6');
+
+    const moveHistory = () => screen.getByLabelText('Move history');
+    await waitFor(() => {
+      expect(within(moveHistory()).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+    });
+
+    // Step back to 1. d3 and play alternative 1... e6 -> both lines preserved.
+    fireEvent.click(within(moveHistory()).getByRole('button', { name: 'd3' }));
+    playSquares('e7', 'e6');
+
+    await waitFor(() => {
+      expect(within(moveHistory()).getByRole('button', { name: 'e6' })).toBeInTheDocument();
+      expect(within(moveHistory()).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+    });
+
+    // Promote and Delete controls appear while inside the variation.
+    expect(within(moveHistory()).getByRole('button', { name: 'Promote variation' })).toBeInTheDocument();
+    expect(within(moveHistory()).getByRole('button', { name: 'Delete variation' })).toBeInTheDocument();
+
+    // Promote lifts e6 onto the mainline -> buttons disappear.
+    fireEvent.click(within(moveHistory()).getByRole('button', { name: 'Promote variation' }));
+    await waitFor(() => {
+      expect(within(moveHistory()).queryByRole('button', { name: 'Promote variation' })).toBeNull();
+    });
+
+    // Jump into d6 (now a variation) and delete it.
+    fireEvent.click(within(moveHistory()).getByRole('button', { name: 'd6' }));
+    await waitFor(() => {
+      expect(within(moveHistory()).getByRole('button', { name: 'Delete variation' })).toBeInTheDocument();
+    });
+    fireEvent.click(within(moveHistory()).getByRole('button', { name: 'Delete variation' }));
+    await waitFor(() => {
+      expect(within(moveHistory()).queryByRole('button', { name: 'd6' })).toBeNull();
+      expect(within(moveHistory()).getByRole('button', { name: 'e6' })).toBeInTheDocument();
+    });
+  });
+
+  it('truncates the tail instead of branching in Pass & Play mode', async () => {
+    const customSan: Record<string, string> = {
+      ...SAN_MAP,
+      e2e3: 'e3',
+    };
+    const { adapter } = createMockAdapter({
+      inspectPosition: vi.fn((fen: string, uciMoves: string[]): PositionSnapshot => {
+        const snap = makeSnapshot(fen, uciMoves);
+        const board = buildBaseBoard();
+        board[12] = { color: 'w', piece: 'p' };
+        board[52] = { color: 'b', piece: 'p' };
+        const legalMoves =
+          snap.sideToMove === 'w'
+            ? [
+                {
+                  uci: 'd2d3',
+                  san: 'd3',
+                  from: 11,
+                  to: 19,
+                  isCapture: false,
+                  isPromo: false,
+                  promoPiece: null,
+                },
+              ]
+            : [
+                {
+                  uci: 'd7d6',
+                  san: 'd6',
+                  from: 51,
+                  to: 43,
+                  isCapture: false,
+                  isPromo: false,
+                  promoPiece: null,
+                },
+                {
+                  uci: 'e7e6',
+                  san: 'e6',
+                  from: 52,
+                  to: 44,
+                  isCapture: false,
+                  isPromo: false,
+                  promoPiece: null,
+                },
+              ];
+        return {
+          ...snap,
+          board,
+          legalMoves,
+          historySan: uciMoves.map((m) => customSan[m] ?? m),
+        };
+      }),
+    });
+
+    const { container } = render(<App adapter={adapter} />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Pass & Play' })).toBeInTheDocument();
+    });
+
+    const playSquares = (from: string, to: string) => {
+      fireEvent.pointerDown(container.querySelector(`[data-square="${from}"]`)!, {
+        button: 0,
+        pointerId: 1,
+      });
+      fireEvent.pointerDown(container.querySelector(`[data-square="${to}"]`)!, {
+        button: 0,
+        pointerId: 2,
+      });
+    };
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pass & Play' }));
+    playSquares('d2', 'd3');
+    playSquares('d7', 'd6');
+
+    const moveHistory = () => screen.getByLabelText('Move history');
+    await waitFor(() => {
+      expect(within(moveHistory()).getByRole('button', { name: 'd6' })).toBeInTheDocument();
+    });
+
+    fireEvent.click(within(moveHistory()).getByRole('button', { name: 'd3' }));
+    playSquares('e7', 'e6');
+
+    await waitFor(() => {
+      expect(within(moveHistory()).getByRole('button', { name: 'e6' })).toBeInTheDocument();
+      expect(within(moveHistory()).queryByRole('button', { name: 'd6' })).toBeNull();
+    });
+  });
 });

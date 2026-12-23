@@ -6,10 +6,12 @@ export interface UseKeyboardShortcutsOptions {
   modalOpen: boolean;
   canToggleAnalysis?: boolean;
   canToggleAiMatch?: boolean;
+  canSelectSibling?: boolean;
   onStepBack: () => void;
   onStepForward: () => void;
   onJumpStart: () => void;
   onJumpEnd: () => void;
+  onSelectSibling?: (delta: -1 | 1) => void;
   onFlip: () => void;
   onToggleAnalysis: () => void;
   onToggleAiMatch?: () => void;
@@ -45,10 +47,12 @@ export function useKeyboardShortcuts({
   modalOpen,
   canToggleAnalysis = true,
   canToggleAiMatch = true,
+  canSelectSibling = false,
   onStepBack,
   onStepForward,
   onJumpStart,
   onJumpEnd,
+  onSelectSibling,
   onFlip,
   onToggleAnalysis,
   onToggleAiMatch,
@@ -83,6 +87,18 @@ export function useKeyboardShortcuts({
           if (!inGrid) {
             e.preventDefault();
             onStepForward();
+          }
+          break;
+        case 'ArrowUp':
+          if (!inGrid && mode === 'analysis' && canSelectSibling && onSelectSibling) {
+            e.preventDefault();
+            onSelectSibling(-1);
+          }
+          break;
+        case 'ArrowDown':
+          if (!inGrid && mode === 'analysis' && canSelectSibling && onSelectSibling) {
+            e.preventDefault();
+            onSelectSibling(1);
           }
           break;
         case 'Home':
@@ -125,10 +141,12 @@ export function useKeyboardShortcuts({
     modalOpen,
     canToggleAnalysis,
     canToggleAiMatch,
+    canSelectSibling,
     onStepBack,
     onStepForward,
     onJumpStart,
     onJumpEnd,
+    onSelectSibling,
     onFlip,
     onToggleAnalysis,
     onToggleAiMatch,

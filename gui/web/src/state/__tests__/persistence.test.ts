@@ -1,5 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EngineAdapter, PositionSnapshot } from '../../engine';
+import {
+  addChildMove,
+  createLinearTree,
+  getChildIndexPath,
+  getLineMoves,
+  getMainlineMoves,
+  getNodeAtDepth,
+  hasBranches,
+  MAX_TREE_NODES,
+  serializeTree,
+  type PersistedVariationNode,
+} from '../variationTree';
 import { TIME_CONTROL_PRESETS } from '../gameTypes';
 import {
   clearPersistedGame,
@@ -394,5 +406,147 @@ describe('persistence', () => {
     const res = loadAndValidatePersistedGame(adapter, storage);
     expect(res.recoveredFromCorruption).toBe(false);
     expect(res.game?.mode).toBe('ai_vs_ai');
+  });
+
+  it('round-trips a branched analysis tree and falls back cleanly on corrupt trees', () => {
+    const storage = createMemoryStorage();
+    const adapter = createFakeAdapter(new Set(['d2d3', 'd7d6', 'g2g3', 'e7e6', 'c2c3']));
+
+    const linear = createLinearTree(['d2d3', 'd7d6', 'g2g3']);
+    let tree = linear.tree;
+    const tipId = linear.tipId;
+    const d3 = getNodeAtDepth(tree, tipId, 1);
+    const e6 = addChildMove(tree, d3, 'e7e6');
+    tree = e6.tree;
+    const c3 = addChildMove(tree, e6.nodeId, 'c2c3');
+    tree = c3.tree;
+
+    savePersistedGame(
+      {
+        mode: 'analysis',
+        startFen: START_FEN,
+        moves: ['d2d3', 'e7e6', 'c2c3'],
+        viewPly: 2,
+        tree: serializeTree(tree),
+        lineTipPath: getChildIndexPath(tree, c3.nodeId),
+        humanColor: 'w',
+        flipped: false,
+        terminationOverride: null,
+      },
+      storage,
+    );
+
+    const loaded = loadAndValidatePersistedGame(adapter, storage);
+    expect(loaded.recoveredFromCorruption).toBe(false);
+    expect(loaded.game?.tree).toBeDefined();
+    expect(hasBranches(loaded.game!.tree!)).toBe(true);
+    expect(getMainlineMoves(loaded.game!.tree!)).toEqual(['d2d3', 'd7d6', 'g2g3']);
+    expect(getLineMoves(loaded.game!.tree!, loaded.game!.lineTipId!)).toEqual([
+      'd2d3',
+      'e7e6',
+      'c2c3',
+    ]);
+    expect(loaded.game?.viewPly).toBe(2);
+
+    // Corrupt tree: mismatched lineTipPath -> falls back to linear moves without wiping.
+    savePersistedGame(
+      {
+        mode: 'analysis',
+        startFen: START_FEN,
+        moves: ['d2d3', 'd7d6'],
+        viewPly: 2,
+        tree: serializeTree(tree),
+        lineTipPath: [0, 1, 0], // points to ['d2d3','e7e6','c2c3'], != moves
+        humanColor: 'w',
+        flipped: false,
+        terminationOverride: null,
+      },
+      storage,
+    );
+    const mismatch = loadAndValidatePersistedGame(adapter, storage);
+    expect(mismatch.recoveredFromCorruption).toBe(false);
+    expect(mismatch.game?.tree).toBeUndefined();
+    expect(mismatch.game?.moves).toEqual(['d2d3', 'd7d6']);
+
+    // Corrupt tree: illegal move in a branch -> falls back to linear moves without wiping.
+    const illegalAdapter = createFakeAdapter();
+    const baseInspect = illegalAdapter.inspectPosition;
+    illegalAdapter.inspectPosition = vi.fn((fen: string, moves: string[]) => {
+      if (moves.includes('a1a8')) {
+        throw new Error('illegal move');
+      }
+      return baseInspect(fen, moves);
+    });
+    savePersistedGame(
+      {
+        mode: 'analysis',
+        startFen: START_FEN,
+        moves: ['d2d3'],
+        viewPly: 1,
+        tree: [{ u: 'd2d3', c: [{ u: 'd7d6' }, { u: 'a1a8' }] }],
+        lineTipPath: [0],
+        humanColor: 'w',
+        flipped: false,
+        terminationOverride: null,
+      },
+      storage,
+    );
+    const illegalRes = loadAndValidatePersistedGame(illegalAdapter, storage);
+    expect(illegalRes.recoveredFromCorruption).toBe(false);
+    expect(illegalRes.game?.tree).toBeUndefined();
+    expect(illegalRes.game?.moves).toEqual(['d2d3']);
+
+    // Corrupt tree: exceeds MAX_TREE_NODES -> falls back to linear moves without wiping.
+    const hugeTree: PersistedVariationNode[] = Array.from(
+      { length: MAX_TREE_NODES + 1 },
+      (_, i) => ({ u: `a1${String(i).padStart(2, '0')}` }),
+    );
+    savePersistedGame(
+      {
+        mode: 'analysis',
+        startFen: START_FEN,
+        moves: ['d2d3'],
+        viewPly: 1,
+        tree: hugeTree,
+        lineTipPath: [0],
+        humanColor: 'w',
+        flipped: false,
+        terminationOverride: null,
+      },
+      storage,
+    );
+    const hugeRes = loadAndValidatePersistedGame(adapter, storage);
+    expect(hugeRes.recoveredFromCorruption).toBe(false);
+    expect(hugeRes.game?.tree).toBeUndefined();
+    expect(hugeRes.game?.moves).toEqual(['d2d3']);
+
+    // Corrupt tree: two raw siblings canonicalizing to the same UCI -> linear fallback.
+    const canonAdapter = createFakeAdapter(new Set(['e7e8q', 'e7e8Q']));
+    const baseCanonInspect = canonAdapter.inspectPosition;
+    canonAdapter.inspectPosition = vi.fn((fen: string, moves: string[]) => {
+      const snap = baseCanonInspect(fen, moves);
+      return {
+        ...snap,
+        historyUci: moves.map((m) => m.toLowerCase()),
+      };
+    });
+    savePersistedGame(
+      {
+        mode: 'analysis',
+        startFen: START_FEN,
+        moves: ['e7e8q'],
+        viewPly: 1,
+        tree: [{ u: 'e7e8q' }, { u: 'e7e8Q' }],
+        lineTipPath: [0],
+        humanColor: 'w',
+        flipped: false,
+        terminationOverride: null,
+      },
+      storage,
+    );
+    const canonRes = loadAndValidatePersistedGame(canonAdapter, storage);
+    expect(canonRes.recoveredFromCorruption).toBe(false);
+    expect(canonRes.game?.tree).toBeUndefined();
+    expect(canonRes.game?.moves).toEqual(['e7e8q']);
   });
 });

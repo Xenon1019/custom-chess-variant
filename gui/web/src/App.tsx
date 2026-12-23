@@ -25,6 +25,16 @@ import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { PieceSetContext, usePieceSetLoader } from './theme/pieceSets/PieceSetContext';
 import { computeMaterialDisplay } from './state/material';
 import { formatPgnGame } from './state/pgn';
+import { computeTreeSan } from './state/treeSan';
+import {
+  getChildIndexPath,
+  getMainlineMoves,
+  getMainlineTip,
+  getNodeAtDepth,
+  getSiblings,
+  hasBranches,
+  serializeTree,
+} from './state/variationTree';
 import {
   computeUndoTargetPly,
   createInitialGameState,
@@ -116,6 +126,8 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
             startFen: game.startFen,
             moves: game.moves,
             viewPly: game.viewPly,
+            tree: game.tree,
+            lineTipId: game.lineTipId,
             humanColor: game.humanColor,
             flipped: game.flipped,
             terminationOverride: game.terminationOverride,
@@ -311,6 +323,16 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     state.sideChoice,
   ]);
 
+  const persistedTreeData = useMemo(() => {
+    if (state.mode !== 'analysis' || !hasBranches(state.tree)) {
+      return undefined;
+    }
+    return {
+      tree: serializeTree(state.tree),
+      lineTipPath: getChildIndexPath(state.tree, state.lineTipId),
+    };
+  }, [state.mode, state.tree, state.lineTipId]);
+
   // Persist active game state (never before hydration finishes to avoid erasing saved games).
   useEffect(() => {
     if (!hydratedRef.current || !adapterReady || !state.startFen) {
@@ -321,6 +343,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       startFen: state.startFen,
       moves: state.moves,
       viewPly: state.viewPly,
+      ...(persistedTreeData ?? {}),
       humanColor: state.humanColor,
       flipped: state.flipped,
       terminationOverride: state.terminationOverride,
@@ -333,6 +356,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     state.startFen,
     state.moves,
     state.viewPly,
+    persistedTreeData,
     state.humanColor,
     state.flipped,
     state.terminationOverride,
@@ -347,6 +371,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     startFen: state.startFen,
     moves: state.moves,
     viewPly: state.viewPly,
+    persistedTreeData,
     humanColor: state.humanColor,
     flipped: state.flipped,
     terminationOverride: state.terminationOverride,
@@ -359,6 +384,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     startFen: state.startFen,
     moves: state.moves,
     viewPly: state.viewPly,
+    persistedTreeData,
     humanColor: state.humanColor,
     flipped: state.flipped,
     terminationOverride: state.terminationOverride,
@@ -377,6 +403,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         startFen: snap.startFen,
         moves: snap.moves,
         viewPly: snap.viewPly,
+        ...(snap.persistedTreeData ?? {}),
         humanColor: snap.humanColor,
         flipped: snap.flipped,
         terminationOverride: snap.terminationOverride,
@@ -529,6 +556,45 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     ],
   );
 
+  const treeBranched = useMemo(() => hasBranches(state.tree), [state.tree]);
+  const cursorId = useMemo(
+    () => getNodeAtDepth(state.tree, state.lineTipId, state.viewPly),
+    [state.tree, state.lineTipId, state.viewPly],
+  );
+  const cursorHasSiblings = useMemo(
+    () => getSiblings(state.tree, cursorId).length > 1,
+    [state.tree, cursorId],
+  );
+  const sanCacheRef = useRef<{
+    sessionId: number;
+    startFen: string;
+    map: ReadonlyMap<number, string>;
+  } | null>(null);
+  const sanById = useMemo(() => {
+    const adapter = adapterRef.current;
+    if (!adapterReady || !adapter || !state.startFen || !treeBranched) {
+      sanCacheRef.current = null;
+      return undefined;
+    }
+    const cache = sanCacheRef.current;
+    const priorSanById =
+      cache && cache.sessionId === state.gameSessionId && cache.startFen === state.startFen
+        ? cache.map
+        : undefined;
+    const computed = computeTreeSan(adapter, state.startFen, state.tree, {
+      priorSanById,
+      seedLine: liveSnapshot
+        ? { tipId: state.lineTipId, historySan: liveSnapshot.historySan }
+        : undefined,
+    });
+    sanCacheRef.current = {
+      sessionId: state.gameSessionId,
+      startFen: state.startFen,
+      map: computed,
+    };
+    return computed;
+  }, [adapterReady, state.gameSessionId, state.startFen, state.tree, state.lineTipId, treeBranched, liveSnapshot]);
+
   const handleJumpToPly = useCallback(
     (ply: number) => {
       if (state.mode === 'analysis') {
@@ -538,6 +604,35 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     },
     [state.mode],
   );
+
+  const handleJumpToNode = useCallback(
+    (nodeId: number) => {
+      if (state.mode === 'analysis') {
+        cancelSearchRef.current();
+      }
+      dispatch({ type: 'JUMP_TO_NODE', nodeId });
+    },
+    [state.mode],
+  );
+
+  const handleSelectSibling = useCallback(
+    (delta: -1 | 1) => {
+      if (state.mode === 'analysis') {
+        cancelSearchRef.current();
+      }
+      dispatch({ type: 'SELECT_SIBLING', delta });
+    },
+    [state.mode],
+  );
+
+  const handlePromoteVariation = useCallback((nodeId: number) => {
+    dispatch({ type: 'PROMOTE_VARIATION', nodeId });
+  }, []);
+
+  const handleDeleteVariation = useCallback((nodeId: number) => {
+    cancelSearchRef.current();
+    dispatch({ type: 'DELETE_VARIATION', nodeId });
+  }, []);
 
   const handleStepPly = useCallback(
     (delta: -1 | 1) => {
@@ -676,10 +771,12 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         ? viewSnapshot?.status.kind === 'ongoing'
         : displayedOutcome.kind === 'ongoing',
     canToggleAiMatch: !isLiveTerminal,
+    canSelectSibling: cursorHasSiblings,
     onStepBack: useCallback(() => handleStepPly(-1), [handleStepPly]),
     onStepForward: useCallback(() => handleStepPly(1), [handleStepPly]),
     onJumpStart: handleJumpStart,
     onJumpEnd: handleJumpEnd,
+    onSelectSibling: handleSelectSibling,
     onFlip: useCallback(() => dispatch({ type: 'FLIP_BOARD' }), []),
     onToggleAnalysis: useCallback(() => dispatch({ type: 'TOGGLE_ANALYSIS' }), []),
     onToggleAiMatch: handleToggleAiMatch,
@@ -795,14 +892,32 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       }
       return color === 'w' ? 'White' : 'Black';
     };
+    let pgnOutcome: EffectiveOutcome = liveOutcome;
+    if (treeBranched && state.lineTipId !== getMainlineTip(state.tree)) {
+      const adapter = adapterRef.current;
+      if (adapter) {
+        try {
+          pgnOutcome = adapter.inspectPosition(
+            state.startFen,
+            getMainlineMoves(state.tree),
+          ).status;
+        } catch {
+          pgnOutcome = { kind: 'ongoing' };
+        }
+      } else {
+        pgnOutcome = { kind: 'ongoing' };
+      }
+    }
     return formatPgnGame({
       startFen: state.startFen,
       movesSan: liveSnapshot?.historySan ?? [],
-      outcome: liveOutcome,
+      outcome: pgnOutcome,
       mode: state.mode,
       whiteName: nameFor('w'),
       blackName: nameFor('b'),
       timeControl: state.timeControl,
+      tree: treeBranched ? state.tree : undefined,
+      sanById,
     });
   }, [
     adapterReady,
@@ -812,6 +927,10 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     state.engineConfig.evalMode,
     state.engineMatchConfig,
     state.timeControl,
+    state.tree,
+    state.lineTipId,
+    treeBranched,
+    sanById,
     liveSnapshot?.historySan,
     liveOutcome,
   ]);
@@ -1346,6 +1465,14 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               onStep={handleStepPly}
               onJumpStart={handleJumpStart}
               onJumpEnd={handleJumpEnd}
+              tree={state.tree}
+              sanById={sanById}
+              cursorId={cursorId}
+              lineTipId={state.lineTipId}
+              allowVariationEdits={isAnalysisMode}
+              onJumpToNode={handleJumpToNode}
+              onPromoteVariation={handlePromoteVariation}
+              onDeleteVariation={handleDeleteVariation}
             />
           </div>
 

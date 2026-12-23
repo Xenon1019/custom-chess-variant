@@ -1,4 +1,9 @@
 import type { EffectiveOutcome, GameMode, TimeControlConfig } from './gameTypes';
+import {
+  getMainlineIds,
+  hasBranches,
+  type VariationTree,
+} from './variationTree';
 
 export interface PgnExportInput {
   startFen: string;
@@ -8,6 +13,8 @@ export interface PgnExportInput {
   whiteName: string;
   blackName: string;
   timeControl: TimeControlConfig;
+  tree?: VariationTree;
+  sanById?: ReadonlyMap<number, string>;
   date?: Date;
 }
 
@@ -146,28 +153,106 @@ export function formatPgnGame(input: PgnExportInput): string {
   }
 
   const start = parseStartFenClock(input.startFen);
-  let side = start.side;
-  let fullmove = start.fullmove;
-  const movetextTokens: string[] = [];
+  const movetextTokens =
+    input.tree && hasBranches(input.tree)
+      ? emitVariationLineTokens(
+          input.tree,
+          input.sanById,
+          getMainlineIds(input.tree)[0],
+          start.side,
+          start.fullmove,
+        )
+      : emitLinearTokens(input.movesSan, start.side, start.fullmove);
 
-  for (let i = 0; i < input.movesSan.length; i += 1) {
-    const san = input.movesSan[i];
+  movetextTokens.push(result);
+  return `${headers.join('\n')}\n\n${wrapTokens(movetextTokens)}\n`;
+}
+
+function emitLinearTokens(
+  movesSan: readonly string[],
+  startSide: 'w' | 'b',
+  startFullmove: number,
+): string[] {
+  let side = startSide;
+  let fullmove = startFullmove;
+  const tokens: string[] = [];
+
+  for (let i = 0; i < movesSan.length; i += 1) {
+    const san = movesSan[i];
     if (i === 0 && side === 'b') {
-      movetextTokens.push(`${fullmove}...`, san);
+      tokens.push(`${fullmove}...`, san);
       side = 'w';
       fullmove += 1;
     } else if (side === 'w') {
-      movetextTokens.push(`${fullmove}.`, san);
+      tokens.push(`${fullmove}.`, san);
       side = 'b';
     } else {
-      movetextTokens.push(san);
+      tokens.push(san);
       side = 'w';
       fullmove += 1;
     }
   }
 
-  movetextTokens.push(result);
-  return `${headers.join('\n')}\n\n${wrapTokens(movetextTokens)}\n`;
+  return tokens;
+}
+
+function emitVariationLineTokens(
+  tree: VariationTree,
+  sanById: ReadonlyMap<number, string> | undefined,
+  startNodeId: number | undefined,
+  startSide: 'w' | 'b',
+  startFullmove: number,
+): string[] {
+  const tokens: string[] = [];
+  let curId: number | undefined = startNodeId;
+  let side = startSide;
+  let fullmove = startFullmove;
+  let isFirst = true;
+  let forceNumber = true;
+
+  while (curId !== undefined) {
+    const node = tree.nodes[curId];
+    if (!node) {
+      break;
+    }
+
+    if (side === 'w') {
+      tokens.push(`${fullmove}.`);
+    } else if (forceNumber) {
+      tokens.push(`${fullmove}...`);
+    }
+
+    const label = sanById?.get(curId) ?? node.uci;
+    tokens.push(label);
+    forceNumber = false;
+
+    const parent = node.parentId !== null ? tree.nodes[node.parentId] : undefined;
+    const isRootMainline = node.parentId === 0 && startNodeId === parent?.children[0];
+    if (parent && parent.children.length > 1 && (!isFirst || isRootMainline)) {
+      const alts = parent.children.slice(1);
+      for (const altId of alts) {
+        const altTokens = emitVariationLineTokens(tree, sanById, altId, side, fullmove);
+        if (altTokens.length > 0) {
+          altTokens[0] = `(${altTokens[0]}`;
+          altTokens[altTokens.length - 1] = `${altTokens[altTokens.length - 1]})`;
+          tokens.push(...altTokens);
+          forceNumber = true;
+        }
+      }
+    }
+
+    if (side === 'b') {
+      fullmove += 1;
+      side = 'w';
+    } else {
+      side = 'b';
+    }
+
+    isFirst = false;
+    curId = node.children.length > 0 ? node.children[0] : undefined;
+  }
+
+  return tokens;
 }
 
 export function downloadPgnFile(pgn: string, filename: string): boolean {

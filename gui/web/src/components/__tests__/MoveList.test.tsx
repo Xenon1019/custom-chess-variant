@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MoveList } from '../MoveList';
+import { addChildMove, createLinearTree, getNodeAtDepth } from '../../state/variationTree';
 
 function makeRect(top: number, height: number): DOMRect {
   return {
@@ -145,5 +146,109 @@ describe('MoveList container-only auto-scroll', () => {
 
     expect(scrollIntoViewSpy).not.toHaveBeenCalled();
     expect(scrollContainer.scrollTop).toBe(0);
+  });
+});
+
+describe('MoveList nested variation rendering', () => {
+  it('renders nested variations with Black-start numbering, jump clicks, and Promote/Delete controls', () => {
+    // 1. d3 (1. c3) 1... d6 (1... e6 2. f3 (2. h3)) 2. g3
+    const linear = createLinearTree(['d2d3', 'd7d6', 'g2g3']);
+    let tree = linear.tree;
+    const tipId = linear.tipId;
+    const d3 = getNodeAtDepth(tree, tipId, 1);
+    const d6 = getNodeAtDepth(tree, tipId, 2);
+
+    const c3 = addChildMove(tree, 0, 'c2c3');
+    tree = c3.tree;
+    const e6 = addChildMove(tree, d3, 'e7e6');
+    tree = e6.tree;
+    const f3 = addChildMove(tree, e6.nodeId, 'f2f3');
+    tree = f3.tree;
+    const h3 = addChildMove(tree, e6.nodeId, 'h2h3');
+    tree = h3.tree;
+
+    const sanById = new Map<number, string>([
+      [d3, 'd3'],
+      [d6, 'd6'],
+      [tipId, 'g3'],
+      [c3.nodeId, 'c3'],
+      [e6.nodeId, 'e6'],
+      [f3.nodeId, 'f3'],
+      [h3.nodeId, 'h3'],
+    ]);
+
+    const onJumpToNode = vi.fn();
+    const onPromoteVariation = vi.fn();
+    const onDeleteVariation = vi.fn();
+
+    const { rerender } = render(
+      <MoveList
+        movesSan={['d3', 'e6', 'h3']}
+        movesUci={['d2d3', 'e7e6', 'h2h3']}
+        startFullmove={1}
+        startSide="w"
+        viewPly={3}
+        notation="san"
+        onToggleNotation={vi.fn()}
+        onJumpToPly={vi.fn()}
+        onStep={vi.fn()}
+        onJumpStart={vi.fn()}
+        onJumpEnd={vi.fn()}
+        tree={tree}
+        sanById={sanById}
+        cursorId={h3.nodeId}
+        lineTipId={h3.nodeId}
+        allowVariationEdits
+        onJumpToNode={onJumpToNode}
+        onPromoteVariation={onPromoteVariation}
+        onDeleteVariation={onDeleteVariation}
+      />,
+    );
+
+    // Variation branch labels are rendered with Black-start 1... numbering.
+    expect(screen.getByTestId(`variation-branch-${c3.nodeId}`).textContent).toContain('1.c3');
+    expect(screen.getByTestId(`variation-branch-${e6.nodeId}`).textContent).toContain('1...e6');
+    expect(screen.getByTestId(`variation-branch-${h3.nodeId}`).textContent).toContain('2.h3');
+
+    // Active cursor button carries aria-current="step".
+    const h3Btn = screen.getByRole('button', { name: 'h3' });
+    expect(h3Btn.getAttribute('aria-current')).toBe('step');
+
+    // Clicking a variation move invokes onJumpToNode with its exact node ID.
+    fireEvent.click(screen.getByRole('button', { name: 'c3' }));
+    expect(onJumpToNode).toHaveBeenCalledWith(c3.nodeId);
+
+    // Promote passes cursorId; Delete passes nearest branchPointId (h3 itself).
+    fireEvent.click(screen.getByRole('button', { name: 'Promote variation' }));
+    expect(onPromoteVariation).toHaveBeenCalledWith(h3.nodeId);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete variation' }));
+    expect(onDeleteVariation).toHaveBeenCalledWith(h3.nodeId);
+
+    // Controls are hidden when cursor is on the mainline.
+    rerender(
+      <MoveList
+        movesSan={['d3', 'd6', 'g3']}
+        movesUci={['d2d3', 'd7d6', 'g2g3']}
+        startFullmove={1}
+        startSide="w"
+        viewPly={2}
+        notation="san"
+        onToggleNotation={vi.fn()}
+        onJumpToPly={vi.fn()}
+        onStep={vi.fn()}
+        onJumpStart={vi.fn()}
+        onJumpEnd={vi.fn()}
+        tree={tree}
+        sanById={sanById}
+        cursorId={d6}
+        lineTipId={tipId}
+        allowVariationEdits
+        onJumpToNode={onJumpToNode}
+        onPromoteVariation={onPromoteVariation}
+        onDeleteVariation={onDeleteVariation}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: 'Promote variation' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete variation' })).toBeNull();
   });
 });

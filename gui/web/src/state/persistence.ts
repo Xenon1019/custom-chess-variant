@@ -21,6 +21,17 @@ import {
   type TimeControlConfig,
   type TimeControlPresetId,
 } from './gameTypes';
+import {
+  collectLeafIds,
+  deserializeTree,
+  extendMainline,
+  getLineMoves,
+  getPathIds,
+  resolveChildIndexPath,
+  type MoveNode,
+  type PersistedVariationNode,
+  type VariationTree,
+} from './variationTree';
 
 export const PERSISTENCE_VERSION = 1;
 export const SETTINGS_STORAGE_KEY = 'vanguard.gui.settings.v1';
@@ -46,6 +57,8 @@ export interface PersistedGameV1 {
   startFen: string;
   moves: string[];
   viewPly: number;
+  tree?: PersistedVariationNode[];
+  lineTipPath?: number[];
   humanColor: ColorCode;
   flipped: boolean;
   terminationOverride: TerminationOverride;
@@ -58,6 +71,8 @@ export interface ValidatedPersistedGame {
   startFen: string;
   moves: string[];
   viewPly: number;
+  tree?: VariationTree;
+  lineTipId?: number;
   humanColor: ColorCode;
   flipped: boolean;
   terminationOverride: TerminationOverride;
@@ -352,6 +367,95 @@ export function savePersistedGame(
   safeSetItem(GAME_STORAGE_KEY, JSON.stringify(payload), storage);
 }
 
+function validatePersistedTree(
+  adapter: EngineAdapter,
+  startFen: string,
+  rawTree: unknown,
+  rawLineTipPath: unknown,
+  canonicalMoves: readonly string[],
+): { tree: VariationTree; lineTipId: number } | null {
+  const deserialized = deserializeTree(rawTree);
+  if (!deserialized) {
+    return null;
+  }
+
+  const leaves = collectLeafIds(deserialized);
+  if (leaves.length === 0) {
+    return null;
+  }
+
+  if (
+    !Array.isArray(rawLineTipPath) ||
+    !rawLineTipPath.every(
+      (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0,
+    )
+  ) {
+    return null;
+  }
+
+  const canonicalNodes: Record<number, MoveNode> = {};
+  for (const key in deserialized.nodes) {
+    if (Object.prototype.hasOwnProperty.call(deserialized.nodes, key)) {
+      const node = deserialized.nodes[key];
+      canonicalNodes[node.id] = { ...node, children: [...node.children] };
+    }
+  }
+  const canonicalTree: VariationTree = {
+    nodes: canonicalNodes,
+    nextId: deserialized.nextId,
+  };
+
+  for (const leafId of leaves) {
+    const pathIds = getPathIds(canonicalTree, leafId);
+    const uciMoves = pathIds.map((id) => canonicalTree.nodes[id].uci);
+    try {
+      const snap = adapter.inspectPosition(startFen, uciMoves);
+      if (snap.historyUci.length !== pathIds.length) {
+        return null;
+      }
+      for (let i = 0; i < pathIds.length; i += 1) {
+        canonicalTree.nodes[pathIds[i]].uci = snap.historyUci[i];
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  // Re-verify sibling uniqueness after WASM canonicalization (e.g. e7e8Q vs e7e8q).
+  for (const key in canonicalTree.nodes) {
+    if (Object.prototype.hasOwnProperty.call(canonicalTree.nodes, key)) {
+      const children = canonicalTree.nodes[key].children;
+      if (children.length > 1) {
+        const seen = new Set<string>();
+        for (const childId of children) {
+          const uci = canonicalTree.nodes[childId].uci;
+          if (seen.has(uci)) {
+            return null;
+          }
+          seen.add(uci);
+        }
+      }
+    }
+  }
+
+  const tipId = resolveChildIndexPath(canonicalTree, rawLineTipPath);
+  if (tipId === null || tipId !== extendMainline(canonicalTree, tipId)) {
+    return null;
+  }
+
+  const tipMoves = getLineMoves(canonicalTree, tipId);
+  if (tipMoves.length !== canonicalMoves.length) {
+    return null;
+  }
+  for (let i = 0; i < tipMoves.length; i += 1) {
+    if (tipMoves[i] !== canonicalMoves[i]) {
+      return null;
+    }
+  }
+
+  return { tree: canonicalTree, lineTipId: tipId };
+}
+
 export function loadAndValidatePersistedGame(
   adapter: EngineAdapter,
   storage?: Storage | null,
@@ -417,12 +521,26 @@ export function loadAndValidatePersistedGame(
     const canonicalMoves = [...liveSnap.historyUci];
     const clampedViewPly = Math.max(0, Math.min(canonicalMoves.length, rawViewPly));
 
+    const validatedTree =
+      parsed.mode === 'analysis' && parsed.tree !== undefined
+        ? validatePersistedTree(
+            adapter,
+            startSnap.fen,
+            parsed.tree,
+            parsed.lineTipPath,
+            canonicalMoves,
+          )
+        : null;
+
     return {
       game: {
         mode: parsed.mode as GameMode,
         startFen: startSnap.fen,
         moves: canonicalMoves,
         viewPly: clampedViewPly,
+        ...(validatedTree
+          ? { tree: validatedTree.tree, lineTipId: validatedTree.lineTipId }
+          : {}),
         humanColor: parsed.humanColor,
         flipped: parsed.flipped,
         terminationOverride: term.value,

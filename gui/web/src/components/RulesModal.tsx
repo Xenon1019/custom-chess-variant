@@ -93,7 +93,7 @@ export function RulesModal({ open, onClose }: RulesModalProps) {
         </ol>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-          <span>Shortcuts: ←/→/Home/End history · F flip · Space analyze</span>
+          <span>Shortcuts: ←/→/Home/End history · ↑/↓ variations · F flip · Space analyze</span>
           <button
             type="button"
             onClick={onClose}

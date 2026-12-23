@@ -1,6 +1,7 @@
 import type { ColorCode, EvalMode, GameStatusDto } from '../engine';
 import type { BoardThemeId } from '../theme/boardThemes';
 import type { PieceSetId } from '../theme/pieceSets';
+import type { VariationTree } from './variationTree';
 
 export type GameMode = 'play_ai' | 'pass_and_play' | 'analysis' | 'ai_vs_ai';
 export type SideChoice = 'w' | 'b' | 'random';
@@ -56,6 +57,8 @@ export interface GameState {
   startFen: string;
   moves: string[];
   viewPly: number;
+  tree: VariationTree;
+  lineTipId: number;
   humanColor: ColorCode;
   sideChoice: SideChoice;
   engineConfig: EngineConfig;

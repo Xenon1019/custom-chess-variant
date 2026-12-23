@@ -7,6 +7,11 @@ import {
   resolveSideChoice,
 } from '../gameReducer';
 import { TIME_CONTROL_PRESETS } from '../gameTypes';
+import {
+  getMainlineMoves,
+  getNodeAtDepth,
+  hasBranches,
+} from '../variationTree';
 
 const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w - - 0 1';
 
@@ -323,5 +328,106 @@ describe('gameReducer', () => {
     expect(state.analysisRunning).toBe(true);
     expect(state.aiMatchRunning).toBe(false);
     expect(state.moves).toEqual([]);
+  });
+
+  it('branches in analysis mode, dedupes existing moves, and preserves continuation', () => {
+    let state = createInitialGameState(START_FEN);
+    state = gameReducer(state, { type: 'SET_MODE', mode: 'analysis' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd2d3' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd7d6' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'g2g3' });
+
+    // Jump back to ply 1 (after 1. d3) and play alternative 1... e6.
+    state = gameReducer(state, { type: 'JUMP_TO_PLY', ply: 1 });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'e7e6' });
+    expect(hasBranches(state.tree)).toBe(true);
+    expect(state.moves).toEqual(['d2d3', 'e7e6']);
+    expect(state.viewPly).toBe(2);
+    expect(getMainlineMoves(state.tree)).toEqual(['d2d3', 'd7d6', 'g2g3']);
+
+    // Extend variation with 2. c3, then jump back and re-enter 1... e6 -> preserves 2. c3.
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'c2c3' });
+    const varTreeBefore = state.tree;
+    state = gameReducer(state, { type: 'JUMP_TO_PLY', ply: 1 });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'e7e6' });
+    expect(state.tree).toBe(varTreeBefore);
+    expect(state.moves).toEqual(['d2d3', 'e7e6', 'c2c3']);
+    expect(state.viewPly).toBe(2);
+  });
+
+  it('keeps linear truncation in non-analysis modes', () => {
+    let state = createInitialGameState(START_FEN);
+    state = gameReducer(state, { type: 'SET_MODE', mode: 'pass_and_play' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd2d3' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd7d6' });
+    state = gameReducer(state, { type: 'JUMP_TO_PLY', ply: 1 });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'e7e6' });
+
+    expect(hasBranches(state.tree)).toBe(false);
+    expect(state.moves).toEqual(['d2d3', 'e7e6']);
+    expect(getMainlineMoves(state.tree)).toEqual(['d2d3', 'e7e6']);
+  });
+
+  it('supports JUMP_TO_NODE, SELECT_SIBLING, PROMOTE_VARIATION, DELETE_VARIATION, UNDO, and collapse on SET_MODE', () => {
+    let state = createInitialGameState(START_FEN);
+    state = gameReducer(state, { type: 'SET_MODE', mode: 'analysis' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd2d3' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd7d6' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'g2g3' });
+    const d6NodeId = getNodeAtDepth(state.tree, state.lineTipId, 2);
+
+    // Branch with 1... e6 2. c3.
+    state = gameReducer(state, { type: 'JUMP_TO_PLY', ply: 1 });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'e7e6' });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'c2c3' });
+    const e6NodeId = getNodeAtDepth(state.tree, state.lineTipId, 2);
+
+    // JUMP_TO_NODE on-line preserves tree & moves references.
+    const refTree = state.tree;
+    const refMoves = state.moves;
+    state = gameReducer(state, { type: 'JUMP_TO_NODE', nodeId: e6NodeId });
+    expect(state.tree).toBe(refTree);
+    expect(state.moves).toBe(refMoves);
+    expect(state.viewPly).toBe(2);
+
+    // SELECT_SIBLING switches from e6 back to d6 keeping viewPly = 2.
+    state = gameReducer(state, { type: 'SELECT_SIBLING', delta: -1 });
+    expect(state.moves).toEqual(['d2d3', 'd7d6', 'g2g3']);
+    expect(state.viewPly).toBe(2);
+    // Clamps at start.
+    const clampedState = state;
+    state = gameReducer(state, { type: 'SELECT_SIBLING', delta: -1 });
+    expect(state).toBe(clampedState);
+
+    // JUMP_TO_NODE off-line switches active line to e6 variation.
+    state = gameReducer(state, { type: 'JUMP_TO_NODE', nodeId: e6NodeId });
+    expect(state.moves).toEqual(['d2d3', 'e7e6', 'c2c3']);
+    expect(state.viewPly).toBe(2);
+
+    // PROMOTE_VARIATION lifts e6 ahead of d6.
+    state = gameReducer(state, { type: 'PROMOTE_VARIATION', nodeId: e6NodeId });
+    expect(getMainlineMoves(state.tree)).toEqual(['d2d3', 'e7e6', 'c2c3']);
+
+    // DELETE_VARIATION on off-line d6 leaves active line untouched.
+    const beforeDelMoves = state.moves;
+    state = gameReducer(state, { type: 'DELETE_VARIATION', nodeId: d6NodeId });
+    expect(hasBranches(state.tree)).toBe(false);
+    expect(state.moves).toBe(beforeDelMoves);
+
+    // Re-add d6 variation and test deleting active cursor subtree via UNDO.
+    state = gameReducer(state, { type: 'JUMP_TO_PLY', ply: 1 });
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd7d6' });
+    expect(hasBranches(state.tree)).toBe(true);
+    state = gameReducer(state, { type: 'UNDO' });
+    expect(hasBranches(state.tree)).toBe(false);
+    expect(state.viewPly).toBe(1);
+    expect(state.moves).toEqual(['d2d3', 'e7e6', 'c2c3']);
+
+    // Re-add branch and test SET_MODE leaving analysis collapses to active line.
+    state = gameReducer(state, { type: 'PLAY_MOVE', uci: 'd7d6' });
+    expect(hasBranches(state.tree)).toBe(true);
+    state = gameReducer(state, { type: 'SET_MODE', mode: 'pass_and_play' });
+    expect(hasBranches(state.tree)).toBe(false);
+    expect(state.moves).toEqual(['d2d3', 'd7d6']);
   });
 });

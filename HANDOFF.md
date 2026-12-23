@@ -1,6 +1,6 @@
 # HANDOFF — Vanguard
 
-- **Status**: Core Phases 1–6 COMPLETE (+ post-v1 UCI `MultiPV` & `EvalFile` runtime NNUE loading) + GUI Phases G0–G5 COMPLETE (v1 Web/PWA GUI + post-v1 features ready: gameplay modes incl. Engine vs Engine, Analysis Mode w/ MultiPV, Visual Board Editor, PGN export, lazy Lichess piece sets, chess clocks, linear move history, end banners, Rules modal, keyboard shortcuts, dark-first polish, 4 board themes, Web Audio SFX + mute toggle, `localStorage` persistence & WASM-validated recovery, offline PWA packaging & icons, `VITE_BASE` subpath portability).
+- **Status**: Core Phases 1–6 COMPLETE (+ post-v1 UCI `MultiPV` & `EvalFile` runtime NNUE loading) + GUI Phases G0–G5 COMPLETE (v1 Web/PWA GUI + post-v1 features ready: gameplay modes incl. Engine vs Engine, Analysis Mode w/ MultiPV & nested variation trees, Visual Board Editor, PGN export w/ RAV, lazy Lichess piece sets, chess clocks, linear/branched move history, end banners, Rules modal, keyboard shortcuts, dark-first polish, 4 board themes, Web Audio SFX + mute toggle, `localStorage` persistence & WASM-validated recovery, offline PWA packaging & icons, `VITE_BASE` subpath portability).
 - **Canonical Rules**: [AGENTS.md](AGENTS.md)
 - **User Guide & GUI Integration**: [README.md](README.md)
 - **Design**: [engine/ARCHITECTURE.md](engine/ARCHITECTURE.md) · [gui/ARCHITECTURE.md](gui/ARCHITECTURE.md)

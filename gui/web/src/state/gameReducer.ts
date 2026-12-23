@@ -20,12 +20,32 @@ import {
   type TimeControlConfig,
 } from './gameTypes';
 import type { PersistedSettingsV1 } from './persistence';
+import {
+  addChildMove,
+  createEmptyTree,
+  createLinearTree,
+  deleteSubtree,
+  extendMainline,
+  getLineMoves,
+  getNodeAtDepth,
+  getNodeDepth,
+  getSiblings,
+  hasBranches,
+  isAncestorOrSelf,
+  promoteVariation,
+  ROOT_NODE_ID,
+  type VariationTree,
+} from './variationTree';
 
 export type GameAction =
   | { type: 'INIT_STARTPOS'; startFen: string }
   | { type: 'PLAY_MOVE'; uci: string }
   | { type: 'APPEND_ENGINE_MOVE'; uci: string }
   | { type: 'JUMP_TO_PLY'; ply: number }
+  | { type: 'JUMP_TO_NODE'; nodeId: number }
+  | { type: 'SELECT_SIBLING'; delta: -1 | 1 }
+  | { type: 'PROMOTE_VARIATION'; nodeId: number }
+  | { type: 'DELETE_VARIATION'; nodeId: number }
   | { type: 'STEP_PLY'; delta: -1 | 1 }
   | { type: 'JUMP_START' }
   | { type: 'JUMP_END' }
@@ -67,6 +87,8 @@ export type GameAction =
       startFen: string;
       moves: string[];
       viewPly: number;
+      tree?: VariationTree;
+      lineTipId?: number;
       humanColor: ColorCode;
       flipped: boolean;
       terminationOverride: TerminationOverride;
@@ -142,6 +164,8 @@ export function createInitialGameState(
     startFen,
     moves: [],
     viewPly: 0,
+    tree: createEmptyTree(),
+    lineTipId: ROOT_NODE_ID,
     humanColor: 'w',
     sideChoice: initialSettings?.sideChoice ?? 'w',
     engineConfig,
@@ -207,14 +231,34 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         startFen: action.startFen,
         moves: [],
         viewPly: 0,
+        tree: createEmptyTree(),
+        lineTipId: ROOT_NODE_ID,
         terminationOverride: null,
         restoredClockTimes: null,
       };
 
     case 'PLAY_MOVE': {
+      if (state.mode === 'analysis') {
+        const cursorId = getNodeAtDepth(state.tree, state.lineTipId, state.viewPly);
+        const { tree: nextTree, nodeId } = addChildMove(state.tree, cursorId, action.uci);
+        const nextTipId = extendMainline(nextTree, nodeId);
+        const nextMoves = getLineMoves(nextTree, nextTipId);
+        const nextViewPly = state.viewPly + 1;
+        return {
+          ...state,
+          tree: nextTree,
+          lineTipId: nextTipId,
+          moves: nextMoves,
+          viewPly: nextViewPly,
+          terminationOverride: null,
+        };
+      }
       const nextMoves = [...state.moves.slice(0, state.viewPly), action.uci];
+      const { tree: nextTree, tipId } = createLinearTree(nextMoves);
       return {
         ...state,
+        tree: nextTree,
+        lineTipId: tipId,
         moves: nextMoves,
         viewPly: nextMoves.length,
         flipped:
@@ -227,9 +271,13 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
 
     case 'APPEND_ENGINE_MOVE': {
       const nextMoves = [...state.moves, action.uci];
+      const { tree: nextTree, nodeId } = addChildMove(state.tree, state.lineTipId, action.uci);
+      const nextTipId = extendMainline(nextTree, nodeId);
       const atTail = state.viewPly === state.moves.length;
       return {
         ...state,
+        tree: nextTree,
+        lineTipId: nextTipId,
         moves: nextMoves,
         viewPly: atTail ? nextMoves.length : state.viewPly,
         terminationOverride: null,
@@ -239,6 +287,100 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     case 'JUMP_TO_PLY': {
       const clamped = Math.max(0, Math.min(state.moves.length, action.ply));
       return clamped === state.viewPly ? state : { ...state, viewPly: clamped };
+    }
+
+    case 'JUMP_TO_NODE': {
+      if (!state.tree.nodes[action.nodeId]) {
+        return state;
+      }
+      if (isAncestorOrSelf(state.tree, action.nodeId, state.lineTipId)) {
+        const depth = getNodeDepth(state.tree, action.nodeId);
+        return depth === state.viewPly ? state : { ...state, viewPly: depth };
+      }
+      const nextTipId = extendMainline(state.tree, action.nodeId);
+      const nextMoves = getLineMoves(state.tree, nextTipId);
+      const nextViewPly = getNodeDepth(state.tree, action.nodeId);
+      return {
+        ...state,
+        lineTipId: nextTipId,
+        moves: nextMoves,
+        viewPly: nextViewPly,
+      };
+    }
+
+    case 'SELECT_SIBLING': {
+      if (state.mode !== 'analysis') {
+        return state;
+      }
+      const cursorId = getNodeAtDepth(state.tree, state.lineTipId, state.viewPly);
+      const siblings = getSiblings(state.tree, cursorId);
+      if (siblings.length <= 1) {
+        return state;
+      }
+      const idx = siblings.indexOf(cursorId);
+      if (idx < 0) {
+        return state;
+      }
+      const nextIdx = Math.max(0, Math.min(siblings.length - 1, idx + action.delta));
+      if (nextIdx === idx) {
+        return state;
+      }
+      const targetId = siblings[nextIdx];
+      const nextTipId = extendMainline(state.tree, targetId);
+      const nextMoves = getLineMoves(state.tree, nextTipId);
+      return {
+        ...state,
+        lineTipId: nextTipId,
+        moves: nextMoves,
+      };
+    }
+
+    case 'PROMOTE_VARIATION': {
+      if (state.mode !== 'analysis') {
+        return state;
+      }
+      const nextTree = promoteVariation(state.tree, action.nodeId);
+      return nextTree === state.tree ? state : { ...state, tree: nextTree };
+    }
+
+    case 'DELETE_VARIATION': {
+      if (
+        state.mode !== 'analysis' ||
+        action.nodeId === ROOT_NODE_ID ||
+        !state.tree.nodes[action.nodeId]
+      ) {
+        return state;
+      }
+      const cursorId = getNodeAtDepth(state.tree, state.lineTipId, state.viewPly);
+      const cursorAffected = isAncestorOrSelf(state.tree, action.nodeId, cursorId);
+      const tipAffected = isAncestorOrSelf(state.tree, action.nodeId, state.lineTipId);
+      const { tree: nextTree, parentId } = deleteSubtree(state.tree, action.nodeId);
+
+      if (cursorAffected) {
+        const nextTipId = extendMainline(nextTree, parentId);
+        const nextMoves = getLineMoves(nextTree, nextTipId);
+        const nextViewPly = getNodeDepth(nextTree, parentId);
+        return {
+          ...state,
+          tree: nextTree,
+          lineTipId: nextTipId,
+          moves: nextMoves,
+          viewPly: nextViewPly,
+          terminationOverride: null,
+        };
+      }
+      if (tipAffected) {
+        const nextTipId = extendMainline(nextTree, cursorId);
+        const nextMoves = getLineMoves(nextTree, nextTipId);
+        return {
+          ...state,
+          tree: nextTree,
+          lineTipId: nextTipId,
+          moves: nextMoves,
+          terminationOverride: null,
+        };
+      }
+      return { ...state, tree: nextTree };
     }
 
     case 'STEP_PLY': {
@@ -259,10 +401,30 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         return state;
       }
 
+      if (state.mode === 'analysis') {
+        const cursorId = getNodeAtDepth(state.tree, state.lineTipId, state.viewPly);
+        const { tree: nextTree, parentId } = deleteSubtree(state.tree, cursorId);
+        const nextTipId = extendMainline(nextTree, parentId);
+        const nextMoves = getLineMoves(nextTree, nextTipId);
+        const nextViewPly = getNodeDepth(nextTree, parentId);
+        return {
+          ...state,
+          tree: nextTree,
+          lineTipId: nextTipId,
+          moves: nextMoves,
+          viewPly: nextViewPly,
+          aiMatchRunning: false,
+          terminationOverride: null,
+        };
+      }
+
       const targetPly = computeUndoTargetPly(state);
       const nextMoves = state.moves.slice(0, targetPly);
+      const { tree: nextTree, tipId } = createLinearTree(nextMoves);
       return {
         ...state,
+        tree: nextTree,
+        lineTipId: tipId,
         moves: nextMoves,
         viewPly: nextMoves.length,
         flipped:
@@ -295,6 +457,8 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         startFen: nextStartFen,
         moves: [],
         viewPly: 0,
+        tree: createEmptyTree(),
+        lineTipId: ROOT_NODE_ID,
         sideChoice: nextSideChoice,
         humanColor: nextHumanColor,
         engineConfig: nextEngineConfig,
@@ -318,9 +482,16 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
       if (action.mode === state.mode) {
         return state;
       }
+      const shouldCollapse =
+        state.mode === 'analysis' &&
+        action.mode !== 'analysis' &&
+        hasBranches(state.tree);
+      const collapsed = shouldCollapse ? createLinearTree(state.moves) : null;
       return {
         ...state,
         mode: action.mode,
+        tree: collapsed ? collapsed.tree : state.tree,
+        lineTipId: collapsed ? collapsed.tipId : state.lineTipId,
         flipped:
           action.mode === 'pass_and_play' && state.autoFlipPassAndPlay
             ? flippedForPassAndPlay(state.startFen, state.viewPly)
@@ -333,6 +504,7 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     case 'LOAD_POSITION': {
       const nextMode = action.mode ?? state.mode;
       const nextMoves = action.uciMoves ? [...action.uciMoves] : [];
+      const { tree: nextTree, tipId } = createLinearTree(nextMoves);
       const nextFlipped =
         nextMode === 'pass_and_play' && state.autoFlipPassAndPlay
           ? flippedForPassAndPlay(action.startFen, nextMoves.length)
@@ -345,6 +517,8 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
         startFen: action.startFen,
         moves: nextMoves,
         viewPly: nextMoves.length,
+        tree: nextTree,
+        lineTipId: tipId,
         flipped: nextFlipped,
         analysisRunning: action.mode !== undefined ? nextMode === 'analysis' : state.analysisRunning,
         aiMatchRunning: false,
@@ -415,11 +589,40 @@ export function gameReducer(state: GameState, action: GameAction): GameState {
     }
 
     case 'HYDRATE_GAME': {
+      if (
+        action.mode === 'analysis' &&
+        action.tree &&
+        action.lineTipId !== undefined &&
+        action.tree.nodes[action.lineTipId]
+      ) {
+        const nextTipId = extendMainline(action.tree, action.lineTipId);
+        const nextMoves = getLineMoves(action.tree, nextTipId);
+        const clampedViewPly = Math.max(0, Math.min(nextMoves.length, action.viewPly));
+        return {
+          ...state,
+          mode: action.mode,
+          startFen: action.startFen,
+          tree: action.tree,
+          lineTipId: nextTipId,
+          moves: nextMoves,
+          viewPly: clampedViewPly,
+          humanColor: action.humanColor,
+          flipped: action.flipped,
+          terminationOverride: action.terminationOverride,
+          analysisRunning: action.mode === 'analysis' && action.terminationOverride === null,
+          aiMatchRunning: false,
+          restoredClockTimes: action.clockTimes ? { ...action.clockTimes } : null,
+          gameSessionId: state.gameSessionId + 1,
+        };
+      }
+      const { tree: linearTree, tipId } = createLinearTree(action.moves);
       const clampedViewPly = Math.max(0, Math.min(action.moves.length, action.viewPly));
       return {
         ...state,
         mode: action.mode,
         startFen: action.startFen,
+        tree: linearTree,
+        lineTipId: tipId,
         moves: [...action.moves],
         viewPly: clampedViewPly,
         humanColor: action.humanColor,

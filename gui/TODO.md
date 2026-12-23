@@ -54,8 +54,9 @@ Specification: [SPEC.md](SPEC.md) · Architecture: [ARCHITECTURE.md](ARCHITECTUR
 - [x] PGN export: copy PGN text and download `.pgn` file with Vanguard headers (`Variant`, `SetUp`, `FEN`, `TimeControl`, `Termination`) and SAN movetext (`gui/web/src/state/pgn.ts`, `gui/web/src/components/FenMoveIO.tsx`)
 - [x] Visual Board Editor: interactive palette/move/erase/drag editor modal with presets, metadata inputs, and live `vanguard-wasm` validation (`gui/web/src/state/boardEditor.ts`, `gui/web/src/components/BoardEditorModal.tsx`)
 - [x] Engine vs Engine mode (`ai_vs_ai`): isolated per-side TT slots (`8 MB` each), Start/Pause/Step/Swap Sides/Move Delay, live telemetry & EvalBar (`gui/web/src/engine/engine.worker.ts`, `gui/web/src/components/EngineMatchPanel.tsx`, `gui/web/src/hooks/useEngineController.ts`)
+- [x] Nested variation trees (Analysis Mode): immutable tree + derived `moves`/`viewPly` current-line projection, per-leaf WASM SAN caching, indented inline MoveList with Promote/Delete controls, `↑`/`↓` sibling cycling, backward-compatible WASM-validated persistence with linear fallback, and PGN RAV export (`gui/web/src/state/{variationTree,treeSan,gameReducer,persistence,pgn}.ts`, `gui/web/src/components/MoveList.tsx`, `gui/web/src/hooks/useKeyboardShortcuts.ts`, `gui/web/src/App.tsx`)
 
 ## Deferred GUI Backlog (Post-v1)
 
-- Nested variation trees
+- PGN variation import (RAV)
 - Native PC `EngineAdapter` backend (local bridge or Tauri v2)
