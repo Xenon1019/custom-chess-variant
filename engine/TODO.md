@@ -27,6 +27,7 @@
 - [x] Tighten public invariants: add `Square::ALL` & make `Square::from_index_unchecked` `pub(crate)`, store `NnueNet::feat_weights` as a fixed-size boxed array, document panics (`src/types.rs`, `src/moves.rs`, `src/nnue.rs`)
 - [x] Minor cleanups: `update_pv` slice bound (`src/search.rs`), `evaluate_hce` clamp & `QUEEN_MG_PST` symmetry (`src/eval.rs`), `format_pv_san` `clone_board_only` (`src/uci.rs`), `divide` `sort_by_cached_key` (`src/perft.rs`), `examples/selfplay.rs` `pos.side_to_move()` indexing, `examples/train_nnue.rs` `is_multiple_of` consistency
 - [x] Add hardening & regression tests covering the items above (`tests/phase4_uci.rs`, `tests/phase5_hardening.rs`, `tests/phase6_search_nnue.rs`)
+- [x] Add per-piece SAN disambiguation tests (Knight file/rank/full/capture/Black, Bishop file/rank/full, Queen file/rank, ambiguous-input rejection) (`tests/phase2_movegen_san.rs`)
 
 ## Post-v1 Completed
 
@@ -46,4 +47,5 @@
 
 ### UCI & Tooling
 - [x] `MultiPV` UCI option (`option name MultiPV type spin default 1 min 1 max 256`) emitting `info ... multipv <k> ...` across `UCI`/`SAN`/`Both` `MoveNotation` modes (`engine/src/search.rs`, `engine/src/uci.rs`)
+- [x] `EvalFile` UCI option (`option name EvalFile type string default assets/vanguard.nnue`): loads a custom `.nnue` at runtime, falls back to the embedded default net, load errors go to `stderr` (`engine/src/nnue.rs`, `engine/src/search.rs`, `engine/src/uci.rs`)
 - Web/PWA + WASM GUI in `../gui/` (`gui/wasm/` + `gui/web/`; spec in [../gui/SPEC.md](../gui/SPEC.md), checklist in [../gui/TODO.md](../gui/TODO.md))

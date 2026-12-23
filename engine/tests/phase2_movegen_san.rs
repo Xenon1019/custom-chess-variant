@@ -259,6 +259,73 @@ fn san_disambiguation_suffixes_and_errors() {
 }
 
 #[test]
+fn san_disambiguation_by_piece_type() {
+    // (fen, uci, expected SAN). All geometry hand-verified for Vanguard rules
+    // (knight 2-then-1 along the long axis, both intermediate squares empty).
+    // Rook full-square disambiguation is geometrically impossible, so rooks only
+    // need file/rank (covered in san_disambiguation_suffixes_and_errors).
+    let cases = [
+        // Knight: file (c3e2 via {d3,e3}, g1e2 via {f1,e1}).
+        ("4k3/8/8/8/8/2N5/8/K5N1 w - - 0 1", "c3e2", "Nce2"),
+        ("4k3/8/8/8/8/2N5/8/K5N1 w - - 0 1", "g1e2", "Nge2"),
+        // Knight: capture with file disambiguation.
+        ("4k3/8/8/8/8/2N5/4n3/K5N1 w - - 0 1", "c3e2", "Ncxe2"),
+        ("4k3/8/8/8/8/2N5/4n3/K5N1 w - - 0 1", "g1e2", "Ngxe2"),
+        // Knight: rank (d1e3 via {d2,d3}, d5e3 via {d4,d3}).
+        ("7k/8/8/3N4/8/8/8/K2N4 w - - 0 1", "d1e3", "N1e3"),
+        ("7k/8/8/3N4/8/8/8/K2N4 w - - 0 1", "d5e3", "N5e3"),
+        // Knight: full square (d1 shares file with d5, rank with f1; f1e3 via {f2,f3}).
+        ("7k/8/8/3N4/8/8/8/K2N1N2 w - - 0 1", "d1e3", "Nd1e3"),
+        ("7k/8/8/3N4/8/8/8/K2N1N2 w - - 0 1", "d5e3", "N5e3"),
+        ("7k/8/8/3N4/8/8/8/K2N1N2 w - - 0 1", "f1e3", "Nfe3"),
+        // Knight: Black side, rank.
+        ("k6K/8/8/3n4/8/8/8/3n4 b - - 0 1", "d5e3", "N5e3"),
+        ("k6K/8/8/3n4/8/8/8/3n4 b - - 0 1", "d1e3", "N1e3"),
+        // Bishop: file.
+        ("k7/8/8/8/8/8/8/B5BK w - - 0 1", "a1d4", "Bad4"),
+        ("k7/8/8/8/8/8/8/B5BK w - - 0 1", "g1d4", "Bgd4"),
+        // Bishop: rank.
+        ("8/B6k/8/8/8/8/8/B6K w - - 0 1", "a1d4", "B1d4"),
+        ("8/B6k/8/8/8/8/8/B6K w - - 0 1", "a7d4", "B7d4"),
+        // Bishop: full square.
+        ("8/B6k/8/8/8/8/8/B5BK w - - 0 1", "a1d4", "Ba1d4"),
+        ("8/B6k/8/8/8/8/8/B5BK w - - 0 1", "a7d4", "B7d4"),
+        ("8/B6k/8/8/8/8/8/B5BK w - - 0 1", "g1d4", "Bgd4"),
+        // Queen: file.
+        ("7K/8/4k3/8/8/8/8/Q6Q w - - 0 1", "a1d1", "Qad1"),
+        ("7K/8/4k3/8/8/8/8/Q6Q w - - 0 1", "h1d1", "Qhd1"),
+        // Queen: rank.
+        ("Q7/8/4k3/8/8/8/8/Q6K w - - 0 1", "a1a4", "Q1a4"),
+        ("Q7/8/4k3/8/8/8/8/Q6K w - - 0 1", "a8a4", "Q8a4"),
+    ];
+
+    for (fen, uci, expected_san) in cases {
+        let pos = Position::from_fen(fen).unwrap();
+        let mv = pos.parse_uci_move(uci).unwrap();
+        let san = format_san(&pos, mv).unwrap();
+        assert_eq!(san, expected_san, "FEN {fen} move {uci}");
+        assert_eq!(parse_san(&pos, &san).unwrap(), mv, "round-trip {san}");
+    }
+
+    // Under-specified SAN must be rejected as ambiguous for every piece type.
+    let ambiguous = [
+        ("4k3/8/8/8/8/2N5/8/K5N1 w - - 0 1", "Ne2"),
+        ("7k/8/8/3N4/8/8/8/K2N1N2 w - - 0 1", "Ne3"),
+        ("7k/8/8/3N4/8/8/8/K2N1N2 w - - 0 1", "Nde3"),
+        ("k7/8/8/8/8/8/8/B5BK w - - 0 1", "Bd4"),
+        ("7K/8/4k3/8/8/8/8/Q6Q w - - 0 1", "Qd1"),
+        ("Q7/8/4k3/8/8/8/8/Q6K w - - 0 1", "Qa4"),
+    ];
+    for (fen, san) in ambiguous {
+        let pos = Position::from_fen(fen).unwrap();
+        assert!(
+            matches!(parse_san(&pos, san), Err(SanError::AmbiguousMove(_))),
+            "FEN {fen} SAN {san} should be ambiguous"
+        );
+    }
+}
+
+#[test]
 fn san_round_trip_depth_two() {
     let fens = [
         "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBKQBNR w - - 0 1",
