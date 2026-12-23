@@ -1198,7 +1198,7 @@ fn parse_uci_info_score<'a>(mut tokens: impl Iterator<Item = &'a str>) -> Option
 
 enum Player {
     Builtin(Box<BuiltinPlayer>),
-    Uci(UciPlayer),
+    Uci(Box<UciPlayer>),
 }
 
 impl Player {
@@ -1215,12 +1215,12 @@ impl Player {
                 options,
                 verbose_stderr,
                 ..
-            } => Ok(Player::Uci(UciPlayer::spawn(
+            } => Ok(Player::Uci(Box::new(UciPlayer::spawn(
                 path.clone(),
                 *hash_mb,
                 options.clone(),
                 *verbose_stderr,
-            )?)),
+            )?))),
         }
     }
 
