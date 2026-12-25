@@ -1,7 +1,7 @@
 use crate::attacks;
 use crate::board::Position;
 use crate::nnue;
-use crate::search::MATE_THRESHOLD;
+use crate::tb::TB_THRESHOLD;
 use crate::types::{Bitboard, Color, File, Piece, Square};
 use crate::variant;
 
@@ -505,5 +505,49 @@ pub fn evaluate_hce(pos: &Position) -> i32 {
         Color::Black => -white_score,
     };
 
-    (side_score + TEMPO_BONUS).clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1)
+    (side_score + TEMPO_BONUS).clamp(-TB_THRESHOLD + 1, TB_THRESHOLD - 1)
+}
+
+/// Applies non-tablebase endgame adjustments to a side-to-move static evaluation:
+/// 1. Bare-king mop-up fallback in NNUE mode when outside loaded tablebase coverage.
+/// 2. Smooth 50-move rule decay when `halfmove_clock >= 50` to encourage progress.
+#[inline]
+pub fn apply_endgame_adjustments(
+    pos: &Position,
+    stm_score: i32,
+    mode: EvalMode,
+    in_tb_range: bool,
+) -> i32 {
+    let mut score = stm_score;
+
+    if mode == EvalMode::Nnue && !in_tb_range && score.abs() >= 250 {
+        let us = pos.side_to_move();
+        let winner = if score > 0 { us } else { us.opposite() };
+        let loser = winner.opposite();
+        if pos.color_occupancy(loser).count() == 1 {
+            if let (Some(wk), Some(bk)) =
+                (pos.king_square(Color::White), pos.king_square(Color::Black))
+            {
+                let loser_king = match loser {
+                    Color::White => wk,
+                    Color::Black => bk,
+                };
+                let bonus =
+                    center_manhattan_dist(loser_king) * 12 + (14 - manhattan_dist(wk, bk)) * 5;
+                if winner == us {
+                    score += bonus;
+                } else {
+                    score -= bonus;
+                }
+            }
+        }
+    }
+
+    let hmc = pos.halfmove_clock() as i32;
+    if hmc >= 50 {
+        let scale = 120 - hmc.min(100);
+        score = (score * scale) / 70;
+    }
+
+    score.clamp(-TB_THRESHOLD + 1, TB_THRESHOLD - 1)
 }

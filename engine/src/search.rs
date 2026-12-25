@@ -7,6 +7,7 @@ use crate::eval::{self, EvalMode};
 use crate::movegen::{self, MoveList};
 use crate::moves::Move;
 use crate::nnue::{self, Accumulator, NnueNet};
+use crate::tb::{TablebaseSet, Wdl, TB_CURSED_SCORE, TB_THRESHOLD, TB_WIN_SCORE};
 use crate::time::{SearchLimits, TimeManager};
 use crate::tt::{Bound, TranspositionTable};
 use crate::types::{Bitboard, Color, Piece, Square};
@@ -199,6 +200,7 @@ pub struct SearchInfo {
     pub time_ms: u64,
     pub nps: u64,
     pub hashfull: u32,
+    pub tb_hits: u64,
     pub pv: Vec<Move>,
 }
 
@@ -210,6 +212,7 @@ pub struct SearchResult {
     pub seldepth: u32,
     pub nodes: u64,
     pub time_ms: u64,
+    pub tb_hits: u64,
     pub pv: Vec<Move>,
     pub pv_lines: Vec<PvLine>,
 }
@@ -350,6 +353,14 @@ pub struct Searcher {
     multi_pv: usize,
     nnue_net: Arc<NnueNet>,
     acc_stack: Box<AccStack>,
+    tb: Option<Arc<TablebaseSet>>,
+    tb_probe_depth: u32,
+    tb_probe_limit: u32,
+    tb_50_move_rule: bool,
+    tb_hits: u64,
+    effective_tree_tb_limit: u32,
+    use_root_filter: bool,
+    root_allowed_moves: MoveList,
 }
 
 impl Searcher {
@@ -372,6 +383,41 @@ impl Searcher {
             multi_pv: 1,
             nnue_net: nnue::default_net_arc(),
             acc_stack: Box::new(AccStack::new()),
+            tb: None,
+            tb_probe_depth: 1,
+            tb_probe_limit: 5,
+            tb_50_move_rule: true,
+            tb_hits: 0,
+            effective_tree_tb_limit: 0,
+            use_root_filter: false,
+            root_allowed_moves: MoveList::new(),
+        }
+    }
+
+    pub fn set_tablebases(&mut self, tb: Option<Arc<TablebaseSet>>) {
+        self.tb = tb;
+        self.tt.clear();
+    }
+
+    #[inline]
+    pub fn set_tb_probe_depth(&mut self, depth: u32) {
+        self.tb_probe_depth = depth.clamp(1, 64);
+    }
+
+    #[inline]
+    pub fn set_tb_probe_limit(&mut self, limit: u32) {
+        let clamped = limit.min(5);
+        if self.tb_probe_limit != clamped {
+            self.tb_probe_limit = clamped;
+            self.tt.clear();
+        }
+    }
+
+    #[inline]
+    pub fn set_tb_50_move_rule(&mut self, enabled: bool) {
+        if self.tb_50_move_rule != enabled {
+            self.tb_50_move_rule = enabled;
+            self.tt.clear();
         }
     }
 
@@ -447,6 +493,9 @@ impl Searcher {
         self.seldepth = 0;
         self.aborted = false;
         self.pv_len = [0; MAX_PLY];
+        self.tb_hits = 0;
+        self.use_root_filter = false;
+        self.root_allowed_moves.clear();
         // Age history scores so ordering stays responsive across moves in a game.
         for side in self.history.iter_mut() {
             for from in side.iter_mut() {
@@ -468,9 +517,37 @@ impl Searcher {
                 seldepth: 0,
                 nodes: 0,
                 time_ms: 0,
+                tb_hits: 0,
                 pv: Vec::new(),
                 pv_lines: Vec::new(),
             };
+        }
+
+        // Stockfish Stage 1: root DTZ50/WDL filtering when root position is within TB cardinality.
+        let configured_tb_limit = self
+            .tb
+            .as_ref()
+            .map(|t| t.max_men().min(self.tb_probe_limit))
+            .unwrap_or(0);
+        self.effective_tree_tb_limit = configured_tb_limit;
+
+        let root_pieces = root_pos.occupancy().count();
+        let mut single_tb_root_move = false;
+        if root_pieces <= configured_tb_limit {
+            if let Some(tb) = &self.tb {
+                if let Some(filter) =
+                    tb.filter_root_moves(&mut root_pos, &root_moves, self.tb_50_move_rule)
+                {
+                    self.tb_hits += filter.probes;
+                    root_moves = filter.filtered_moves;
+                    // Stage 2: lower in-tree WDL cardinality strictly below root piece count so
+                    // search resolves shortest actual mates and clean PVs among optimal moves.
+                    self.effective_tree_tb_limit = root_pieces.saturating_sub(1);
+                    self.use_root_filter = true;
+                    self.root_allowed_moves = root_moves.clone();
+                    single_tb_root_move = root_moves.len() == 1;
+                }
+            }
         }
 
         if self.eval_mode == EvalMode::Nnue {
@@ -511,6 +588,7 @@ impl Searcher {
                 seldepth: 0,
                 nodes: 0,
                 time_ms: tm.elapsed_ms(),
+                tb_hits: self.tb_hits,
                 pv: best_pv.clone(),
                 pv_lines: vec![PvLine {
                     multipv: 1,
@@ -525,7 +603,7 @@ impl Searcher {
                 break;
             }
 
-            let score = if depth >= 4 && best_score.abs() < MATE_THRESHOLD {
+            let score = if depth >= 4 && best_score.abs() < TB_THRESHOLD {
                 let mut delta = ASPIRATION_WINDOW;
                 let mut alpha = (best_score - delta).max(-INF);
                 let mut beta = (best_score + delta).min(INF);
@@ -586,13 +664,15 @@ impl Searcher {
                 time_ms,
                 nps,
                 hashfull: self.tt.hashfull_permille(),
+                tb_hits: self.tb_hits,
                 pv: best_pv.clone(),
             });
 
-            // Stop early on forced mate/loss unless fixed depth or infinite mode was requested.
+            // Stop early on forced mate/loss or single surviving TB root move in timed mode.
             if !limits.infinite
                 && limits.max_depth.is_none()
-                && best_score.abs() >= MATE_THRESHOLD
+                && (best_score.abs() >= MATE_THRESHOLD
+                    || (single_tb_root_move && limits.max_nodes.is_none()))
             {
                 break;
             }
@@ -605,6 +685,7 @@ impl Searcher {
             seldepth: self.seldepth,
             nodes: self.nodes,
             time_ms: tm.elapsed_ms(),
+            tb_hits: self.tb_hits,
             pv: best_pv.clone(),
             pv_lines: vec![PvLine {
                 multipv: 1,
@@ -684,6 +765,7 @@ impl Searcher {
                 seldepth: 0,
                 nodes: 0,
                 time_ms: tm.elapsed_ms(),
+                tb_hits: self.tb_hits,
                 pv: best_lines[0].pv.clone(),
                 pv_lines: best_lines,
             };
@@ -703,7 +785,7 @@ impl Searcher {
             let mut completed_pvs_in_depth = 0usize;
             for pv_idx in 0..effective_multi_pv {
                 let prev = root_entries[pv_idx].prev_score;
-                let (score, best_idx, best_pv) = if depth >= 4 && prev.abs() < MATE_THRESHOLD {
+                let (score, best_idx, best_pv) = if depth >= 4 && prev.abs() < TB_THRESHOLD {
                     let mut delta = ASPIRATION_WINDOW;
                     let mut alpha = (prev - delta).max(-INF);
                     let mut beta = (prev + delta).min(INF);
@@ -834,6 +916,7 @@ impl Searcher {
                     time_ms,
                     nps,
                     hashfull,
+                    tb_hits: self.tb_hits,
                     pv: line.pv.clone(),
                 });
             }
@@ -853,6 +936,7 @@ impl Searcher {
             seldepth: self.seldepth,
             nodes: self.nodes,
             time_ms: tm.elapsed_ms(),
+            tb_hits: self.tb_hits,
             pv: best_lines[0].pv.clone(),
             pv_lines: best_lines,
         }
@@ -1009,7 +1093,9 @@ impl Searcher {
             }
             EvalMode::Hce => eval::evaluate_hce(pos),
         };
-        raw.clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1)
+        let in_tb_range = self.effective_tree_tb_limit >= 3
+            && pos.occupancy().count() <= self.effective_tree_tb_limit;
+        eval::apply_endgame_adjustments(pos, raw, self.eval_mode, in_tb_range)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1082,9 +1168,52 @@ impl Searcher {
             }
         }
 
+        // In-tree WDL tablebase probing (immediately after zeroing moves for exact 50m alignment).
+        if ply > 0 && pos.halfmove_clock() == 0 && self.effective_tree_tb_limit >= 3 {
+            let piece_count = pos.occupancy().count();
+            if piece_count <= self.effective_tree_tb_limit
+                && (depth >= self.tb_probe_depth || piece_count < self.effective_tree_tb_limit)
+            {
+                if let Some(tb) = &self.tb {
+                    if let Some(raw_wdl) = tb.probe_wdl(pos) {
+                        self.tb_hits += 1;
+                        let wdl = raw_wdl.apply_50_move_rule(self.tb_50_move_rule);
+                        let (tb_score, bound) = match wdl {
+                            Wdl::Win => (TB_WIN_SCORE - ply as i32, Bound::Lower),
+                            Wdl::Loss => (-TB_WIN_SCORE + ply as i32, Bound::Upper),
+                            Wdl::CursedWin => (TB_CURSED_SCORE, Bound::Exact),
+                            Wdl::BlessedLoss => (-TB_CURSED_SCORE, Bound::Exact),
+                            Wdl::Draw => (0, Bound::Exact),
+                        };
+                        let should_cutoff = match bound {
+                            Bound::Exact => true,
+                            Bound::Lower => tb_score >= beta,
+                            Bound::Upper => tb_score <= alpha,
+                            Bound::None => false,
+                        };
+                        if should_cutoff {
+                            self.tt.store(
+                                hash,
+                                Move::NONE,
+                                tb_score,
+                                (MAX_PLY - 1) as u8,
+                                bound,
+                                ply,
+                            );
+                            return tb_score;
+                        }
+                        if !is_pv && bound == Bound::Lower && tb_score > alpha {
+                            alpha = tb_score;
+                        }
+                    }
+                }
+            }
+        }
+
         // Guarded RFP & NMP: disable in low-material endgames for stalemate-as-loss/zugzwang safety.
+        let non_pawn_cnt = pos.non_pawn_piece_count(us);
         let can_prune =
-            !is_pv && !in_check && beta.abs() < MATE_THRESHOLD && pos.non_pawn_piece_count(us) >= 2;
+            !is_pv && !in_check && beta.abs() < TB_THRESHOLD && non_pawn_cnt >= 2;
         if can_prune {
             let static_eval = self.eval_node(pos, ply_idx);
             let try_rfp =
@@ -1122,7 +1251,28 @@ impl Searcher {
                     return 0;
                 }
                 if score >= beta {
-                    return if score >= MATE_THRESHOLD { beta } else { score };
+                    let clamped = if score >= TB_THRESHOLD { beta } else { score };
+                    // Verification search in 2-piece endgames or deep nodes prevents Vanguard zugzwang blunders.
+                    if non_pawn_cnt <= 2 || depth >= 10 {
+                        let verify = self.negamax(
+                            pos,
+                            next_depth,
+                            ply,
+                            beta - 1,
+                            beta,
+                            false,
+                            false,
+                            tm,
+                        );
+                        if self.aborted {
+                            return 0;
+                        }
+                        if verify >= beta {
+                            return clamped;
+                        }
+                    } else {
+                        return clamped;
+                    }
                 }
             }
         }
@@ -1137,6 +1287,10 @@ impl Searcher {
         let lmr = lmr_table();
 
         while let Some(mv) = picker.next(pos, &self.history) {
+            if ply == 0 && self.use_root_filter && !self.root_allowed_moves.as_slice().contains(&mv)
+            {
+                continue;
+            }
             if !movegen::is_legal_move(pos, mv, &legality) {
                 continue;
             }

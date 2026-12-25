@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::board::Position;
 use crate::moves::Move;
-use crate::search::MATE_THRESHOLD;
+use crate::tb::TB_THRESHOLD;
 use crate::types::{Color, Piece, Square};
 
 pub const DEFAULT_EVAL_FILE: &str = "assets/vanguard.nnue";
@@ -211,7 +211,7 @@ fn scale_output(dot: i64, out_bias: i16) -> i32 {
     let qa2 = QA as i64 * QA as i64;
     let total = dot + out_bias as i64 * qa2;
     let raw = ((total * SCALE as i64) / (qa2 * QB as i64)) as i32;
-    raw.clamp(-MATE_THRESHOLD + 1, MATE_THRESHOLD - 1)
+    raw.clamp(-TB_THRESHOLD + 1, TB_THRESHOLD - 1)
 }
 
 impl Accumulator {

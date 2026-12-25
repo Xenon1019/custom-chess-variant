@@ -1,5 +1,9 @@
 /target
 /engine/target
+/tbgen/target
+/tb
+*.vtbw
+*.vtbd
 __pycache__/
 *.pyc
 

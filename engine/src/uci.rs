@@ -10,11 +10,15 @@ use crate::moves::Move;
 use crate::nnue::{self, NnueNet, DEFAULT_EVAL_FILE};
 use crate::san::format_san;
 use crate::search::{score_to_mate_moves, SearchInfo, Searcher, MAX_MULTI_PV};
+use crate::tb::TablebaseSet;
 use crate::time::SearchLimits;
 use crate::variant::{ENGINE_AUTHOR, ENGINE_NAME, ENGINE_VERSION, VARIANT_NAME};
 
 const DEFAULT_HASH_MB: usize = 16;
 const DEFAULT_MULTI_PV: usize = 1;
+const DEFAULT_TB_PROBE_DEPTH: u32 = 1;
+const DEFAULT_TB_PROBE_LIMIT: u32 = 5;
+const DEFAULT_TB_50_MOVE_RULE: bool = true;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum MoveNotation {
@@ -40,6 +44,10 @@ pub struct UciEngine<W: Write + Send + 'static> {
     eval_file: String,
     nnue_net: Arc<NnueNet>,
     multi_pv: usize,
+    tb_set: Option<Arc<TablebaseSet>>,
+    tb_probe_depth: u32,
+    tb_probe_limit: u32,
+    tb_50_move_rule: bool,
     stop_flag: Arc<AtomicBool>,
     worker: Option<JoinHandle<Searcher>>,
     notation: MoveNotation,
@@ -55,6 +63,9 @@ impl<W: Write + Send + 'static> UciEngine<W> {
         searcher.set_eval_mode(eval_mode);
         searcher.set_nnue_net(Arc::clone(&nnue_net));
         searcher.set_multi_pv(DEFAULT_MULTI_PV);
+        searcher.set_tb_probe_depth(DEFAULT_TB_PROBE_DEPTH);
+        searcher.set_tb_probe_limit(DEFAULT_TB_PROBE_LIMIT);
+        searcher.set_tb_50_move_rule(DEFAULT_TB_50_MOVE_RULE);
         Self {
             pos: Position::startpos(),
             searcher: Some(searcher),
@@ -63,6 +74,10 @@ impl<W: Write + Send + 'static> UciEngine<W> {
             eval_file: DEFAULT_EVAL_FILE.to_string(),
             nnue_net,
             multi_pv: DEFAULT_MULTI_PV,
+            tb_set: None,
+            tb_probe_depth: DEFAULT_TB_PROBE_DEPTH,
+            tb_probe_limit: DEFAULT_TB_PROBE_LIMIT,
+            tb_50_move_rule: DEFAULT_TB_50_MOVE_RULE,
             stop_flag,
             worker: None,
             notation: MoveNotation::default(),
@@ -104,6 +119,10 @@ impl<W: Write + Send + 'static> UciEngine<W> {
                     searcher.set_eval_mode(self.eval_mode);
                     searcher.set_nnue_net(Arc::clone(&self.nnue_net));
                     searcher.set_multi_pv(self.multi_pv);
+                    searcher.set_tablebases(self.tb_set.as_ref().map(Arc::clone));
+                    searcher.set_tb_probe_depth(self.tb_probe_depth);
+                    searcher.set_tb_probe_limit(self.tb_probe_limit);
+                    searcher.set_tb_50_move_rule(self.tb_50_move_rule);
                     self.searcher = Some(searcher);
                 }
             }
@@ -154,6 +173,16 @@ impl<W: Write + Send + 'static> UciEngine<W> {
             format!("option name EvalFile type string default {DEFAULT_EVAL_FILE}"),
             format!(
                 "option name MultiPV type spin default {DEFAULT_MULTI_PV} min 1 max {MAX_MULTI_PV}"
+            ),
+            "option name SyzygyPath type string default <empty>".to_string(),
+            format!(
+                "option name SyzygyProbeDepth type spin default {DEFAULT_TB_PROBE_DEPTH} min 1 max 64"
+            ),
+            format!(
+                "option name SyzygyProbeLimit type spin default {DEFAULT_TB_PROBE_LIMIT} min 0 max 5"
+            ),
+            format!(
+                "option name Syzygy50MoveRule type check default {DEFAULT_TB_50_MOVE_RULE}"
             ),
             "uciok".to_string(),
         ];
@@ -275,6 +304,67 @@ impl<W: Write + Send + 'static> UciEngine<W> {
                     }
                 }
                 _ => eprintln!("invalid MultiPV value: '{value}' (expected 1..={MAX_MULTI_PV})"),
+            },
+            "syzygypath" | "tablebasepath" => {
+                self.shutdown();
+                let trimmed = value.trim();
+                if trimmed.is_empty() || trimmed == "<empty>" {
+                    self.tb_set = None;
+                    if let Some(searcher) = &mut self.searcher {
+                        searcher.set_tablebases(None);
+                    }
+                } else {
+                    match TablebaseSet::open_paths(trimmed) {
+                        Ok(set) => {
+                            let arc = Arc::new(set);
+                            self.tb_set = Some(Arc::clone(&arc));
+                            if let Some(searcher) = &mut self.searcher {
+                                searcher.set_tablebases(Some(arc));
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!("failed to load tablebases from '{trimmed}': {err}");
+                        }
+                    }
+                }
+            }
+            "syzygyprobedepth" | "tablebaseprobedepth" => match value.parse::<u32>() {
+                Ok(d) if (1..=64).contains(&d) => {
+                    self.shutdown();
+                    self.tb_probe_depth = d;
+                    if let Some(searcher) = &mut self.searcher {
+                        searcher.set_tb_probe_depth(d);
+                    }
+                }
+                _ => eprintln!("invalid SyzygyProbeDepth value: '{value}' (expected 1..=64)"),
+            },
+            "syzygyprobelimit" | "tablebaseprobelimit" => match value.parse::<u32>() {
+                Ok(l) if l <= 5 => {
+                    self.shutdown();
+                    self.tb_probe_limit = l;
+                    if let Some(searcher) = &mut self.searcher {
+                        searcher.set_tb_probe_limit(l);
+                    }
+                }
+                _ => eprintln!("invalid SyzygyProbeLimit value: '{value}' (expected 0..=5)"),
+            },
+            "syzygy50moverule" | "tablebase50moverule" => match value.to_ascii_lowercase().as_str()
+            {
+                "true" => {
+                    self.shutdown();
+                    self.tb_50_move_rule = true;
+                    if let Some(searcher) = &mut self.searcher {
+                        searcher.set_tb_50_move_rule(true);
+                    }
+                }
+                "false" => {
+                    self.shutdown();
+                    self.tb_50_move_rule = false;
+                    if let Some(searcher) = &mut self.searcher {
+                        searcher.set_tb_50_move_rule(false);
+                    }
+                }
+                _ => eprintln!("invalid Syzygy50MoveRule value: '{value}' (expected true|false)"),
             },
             "uci_variant" => {
                 if !value.eq_ignore_ascii_case(VARIANT_NAME) {
@@ -494,7 +584,7 @@ fn emit_info<W: Write>(
     let score = format_score(info.score);
     let prefix = if show_multipv {
         format!(
-            "info depth {} seldepth {} multipv {} score {} nodes {} nps {} hashfull {} time {}",
+            "info depth {} seldepth {} multipv {} score {} nodes {} nps {} hashfull {} tbhits {} time {}",
             info.depth,
             info.seldepth,
             info.multipv,
@@ -502,17 +592,19 @@ fn emit_info<W: Write>(
             info.nodes,
             info.nps,
             info.hashfull,
+            info.tb_hits,
             info.time_ms
         )
     } else {
         format!(
-            "info depth {} seldepth {} score {} nodes {} nps {} hashfull {} time {}",
+            "info depth {} seldepth {} score {} nodes {} nps {} hashfull {} tbhits {} time {}",
             info.depth,
             info.seldepth,
             score,
             info.nodes,
             info.nps,
             info.hashfull,
+            info.tb_hits,
             info.time_ms
         )
     };

@@ -1,7 +1,7 @@
 use std::mem::size_of;
 
 use crate::moves::Move;
-use crate::search::MATE_THRESHOLD;
+use crate::tb::TB_THRESHOLD;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -175,9 +175,9 @@ fn compute_entry_count(mb: usize) -> usize {
 
 #[inline]
 const fn score_to_tt(score: i32, ply: u32) -> i32 {
-    if score >= MATE_THRESHOLD {
+    if score >= TB_THRESHOLD {
         score + ply as i32
-    } else if score <= -MATE_THRESHOLD {
+    } else if score <= -TB_THRESHOLD {
         score - ply as i32
     } else {
         score
@@ -186,9 +186,9 @@ const fn score_to_tt(score: i32, ply: u32) -> i32 {
 
 #[inline]
 const fn score_from_tt(score: i32, ply: u32) -> i32 {
-    if score >= MATE_THRESHOLD {
+    if score >= TB_THRESHOLD {
         score - ply as i32
-    } else if score <= -MATE_THRESHOLD {
+    } else if score <= -TB_THRESHOLD {
         score + ply as i32
     } else {
         score

@@ -91,6 +91,10 @@ def main():
         assert any("option name UseNNUE type check default true" in l for l in uci_lines), uci_lines
         assert any("option name EvalFile type string default assets/vanguard.nnue" in l for l in uci_lines), uci_lines
         assert any("option name MultiPV type spin default 1 min 1 max 256" in l for l in uci_lines), uci_lines
+        assert any("option name SyzygyPath type string default <empty>" in l for l in uci_lines), uci_lines
+        assert any("option name SyzygyProbeDepth type spin default 1 min 1 max 64" in l for l in uci_lines), uci_lines
+        assert any("option name SyzygyProbeLimit type spin default 5 min 0 max 5" in l for l in uci_lines), uci_lines
+        assert any("option name Syzygy50MoveRule type check default true" in l for l in uci_lines), uci_lines
         print("OK handshake")
 
         client.send("isready")
@@ -101,7 +105,7 @@ def main():
         client.send("position startpos moves d2d3 e7e6 e1d2")
         client.send("go depth 3")
         lines = client.read_until("bestmove ")
-        assert any(l.startswith("info depth 3 ") for l in lines), lines
+        assert any(l.startswith("info depth 3 ") and " tbhits " in l for l in lines), lines
         assert not any(" multipv " in l for l in lines if l.startswith("info ")), lines
         assert lines[-1].startswith("bestmove ") and lines[-1] != "bestmove 0000", lines
         print("OK startpos Kd1/Qe1 + go depth 3")
@@ -172,6 +176,7 @@ def main():
 
         # 6b. MultiPV=3 emission and invalid value rejection
         client.send("setoption name EvalFile value nonexistent_vanguard_net.nnue")
+        client.send("setoption name SyzygyPath value nonexistent_vanguard_tb_dir")
         client.send("setoption name MoveNotation value UCI")
         client.send("setoption name MultiPV value 0")
         client.send("setoption name MultiPV value 3")
@@ -222,6 +227,7 @@ def main():
 
         # Verify rejected promotion errors landed on stderr individually, and valid moves did not
         assert any("failed to load EvalFile" in l for l in client.stderr_lines), client.stderr_lines
+        assert any("failed to load tablebases" in l for l in client.stderr_lines), client.stderr_lines
         assert any("invalid MultiPV value" in l for l in client.stderr_lines), client.stderr_lines
         assert any("a7a8q" in l for l in client.stderr_lines), client.stderr_lines
         assert any("d7d8k" in l for l in client.stderr_lines), client.stderr_lines
