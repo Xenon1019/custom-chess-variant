@@ -243,4 +243,51 @@ describe('AnalysisPanel fixed-layout stability', () => {
     );
     expect(pvBox).toHaveClass('h-[15.75rem]', 'lg:h-[10.5rem]', 'overflow-y-auto', 'shrink-0');
   });
+
+  it('formats TB scores as +TB/-TB and renders tbProbe badge and tbHits stat', () => {
+    render(
+      <AnalysisPanel
+        running={true}
+        evalMode="nnue"
+        notation="san"
+        multiPv={1}
+        whiteScoreCp={26996}
+        whiteMateMoves={null}
+        pvLines={[
+          {
+            rank: 1,
+            scoreCp: 26996,
+            mateMoves: null,
+            depth: 6,
+            pvUci: ['d2d4'],
+            pvSan: ['Qd4'],
+          },
+        ]}
+        stats={{
+          depth: 6,
+          seldepth: 8,
+          nodes: 2500,
+          nps: 50000,
+          timeMs: 50,
+          hashfull: 1,
+          tbHits: 1200,
+        }}
+        tbProbe={{
+          wdl: 'win',
+          dtz: 14,
+          optimalMovesUci: ['d2d4'],
+          optimalMovesSan: ['Qd4'],
+        }}
+        terminalStatus={{ kind: 'ongoing' }}
+        error={null}
+        onToggleRunning={vi.fn()}
+        onChangeEvalMode={vi.fn()}
+        onChangeMultiPv={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText('+TB').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('TB Win · DTZ 14')).toBeInTheDocument();
+    expect(screen.getByText('tb 1.2k')).toBeInTheDocument();
+  });
 });

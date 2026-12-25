@@ -6,6 +6,8 @@ import type {
   SearchInfo,
   SearchLimits,
   SearchResult,
+  TbProbeResult,
+  TbStatus,
 } from './types';
 
 export interface SearchOptions {
@@ -31,4 +33,8 @@ export interface EngineAdapter {
   cancelSearch(): void;
   clearHash(): void;
   dispose(): void;
+  loadTablebaseFiles?(files: File[]): Promise<TbStatus>;
+  resetTablebasesToBuiltin?(): Promise<TbStatus>;
+  getTablebaseStatus?(): TbStatus;
+  probeTablebase?(startFen: string, uciMoves: string[]): Promise<TbProbeResult | null>;
 }

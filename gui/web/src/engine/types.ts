@@ -66,6 +66,7 @@ export interface SearchInfo {
   timeMs: number;
   nps: number;
   hashfull: number;
+  tbHits?: number;
   pvUci: string[];
   pvSan: string[];
 }
@@ -87,9 +88,26 @@ export interface SearchResult {
   seldepth: number;
   nodes: number;
   timeMs: number;
+  tbHits?: number;
   pvUci: string[];
   pvSan: string[];
   pvLines?: SearchPvLine[];
+}
+
+export type TbWdlCode = 'win' | 'cursed_win' | 'draw' | 'blessed_loss' | 'loss';
+
+export interface TbStatus {
+  loaded: boolean;
+  maxMen: number;
+  wdlTables: number;
+  dtzTables: number;
+}
+
+export interface TbProbeResult {
+  wdl: TbWdlCode;
+  dtz: number | null;
+  optimalMovesUci: string[];
+  optimalMovesSan: string[];
 }
 
 export interface PvLine {

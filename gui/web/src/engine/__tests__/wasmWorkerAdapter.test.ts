@@ -149,4 +149,110 @@ describe('WasmWorkerAdapter', () => {
     adapter.dispose();
     expect(workers[1].terminated).toBe(true);
   });
+
+  it('loads tablebase files, probes, and re-syncs tablebases after worker respawn', async () => {
+    const workers: FakeWorker[] = [];
+    const adapter = new WasmWorkerAdapter(
+      () => {
+        const w = new FakeWorker();
+        workers.push(w);
+        return w as unknown as Worker;
+      },
+      makeRulesStub(),
+    );
+
+    await adapter.init();
+    const fakeFile = new File([new Uint8Array([1, 2, 3])], 'KQvK.vtbw');
+    const loadPromise = adapter.loadTablebaseFiles([fakeFile]);
+    const loadReq = workers[0].posted.find((m) => m.type === 'loadTablebases');
+    expect(loadReq && loadReq.type === 'loadTablebases' && loadReq.streamFiles).toHaveLength(1);
+    if (!loadReq || loadReq.type !== 'loadTablebases') return;
+
+    workers[0].emit({
+      type: 'tbStatus',
+      requestId: loadReq.requestId,
+      status: { loaded: true, maxMen: 3, wdlTables: 1, dtzTables: 0 },
+    });
+    await expect(loadPromise).resolves.toEqual({
+      loaded: true,
+      maxMen: 3,
+      wdlTables: 1,
+      dtzTables: 0,
+    });
+    expect(adapter.getTablebaseStatus()).toEqual({
+      loaded: true,
+      maxMen: 3,
+      wdlTables: 1,
+      dtzTables: 0,
+    });
+
+    const probePromise = adapter.probeTablebase('8/8/8/4k3/8/5K2/3Q4/8 w - - 0 1', []);
+    const probeReq = workers[0].posted.find((m) => m.type === 'probeTablebase');
+    expect(probeReq?.type).toBe('probeTablebase');
+    if (!probeReq || probeReq.type !== 'probeTablebase') return;
+    workers[0].emit({
+      type: 'tbProbe',
+      requestId: probeReq.requestId,
+      probe: { wdl: 'win', dtz: 3, optimalMovesUci: ['d2d4'], optimalMovesSan: ['Qd4'] },
+    });
+    await expect(probePromise).resolves.toEqual({
+      wdl: 'win',
+      dtz: 3,
+      optimalMovesUci: ['d2d4'],
+      optimalMovesSan: ['Qd4'],
+    });
+
+    // Respawning via cancelSearch must re-sync active user tablebase files to the new worker.
+    const searchPromise = adapter.startSearch({
+      startFen: 'startpos',
+      uciMoves: [],
+      limits: { maxDepth: 6 },
+      evalMode: 'nnue',
+    });
+    adapter.cancelSearch();
+    await expect(searchPromise).resolves.toBeNull();
+    expect(workers).toHaveLength(2);
+    expect(workers[1].posted[0]).toMatchObject({
+      type: 'loadTablebases',
+      requestId: 0,
+    });
+  });
+
+  it('populates built-in 3-men tbStatus on init and posts loadTablebases once', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('tb3/manifest.json')) {
+        return new Response(JSON.stringify({ files: ['KQvK.vtbw', 'KQvK.vtbd'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 });
+    }) as typeof fetch;
+
+    try {
+      const workers: FakeWorker[] = [];
+      const adapter = new WasmWorkerAdapter(
+        () => {
+          const w = new FakeWorker();
+          workers.push(w);
+          return w as unknown as Worker;
+        },
+        makeRulesStub(),
+      );
+
+      await adapter.init();
+      expect(adapter.getTablebaseStatus()).toEqual({
+        loaded: true,
+        maxMen: 3,
+        wdlTables: 1,
+        dtzTables: 1,
+      });
+      const loadMessages = workers[0].posted.filter((m) => m.type === 'loadTablebases');
+      expect(loadMessages).toHaveLength(1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });

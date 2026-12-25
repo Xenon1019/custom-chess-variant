@@ -1,4 +1,17 @@
-import type { EngineSlot, EvalMode, SearchInfo, SearchLimits, SearchResult } from './types';
+import type {
+  EngineSlot,
+  EvalMode,
+  SearchInfo,
+  SearchLimits,
+  SearchResult,
+  TbProbeResult,
+  TbStatus,
+} from './types';
+
+export interface TbMemoryFile {
+  name: string;
+  bytes: Uint8Array;
+}
 
 export type WorkerRequest =
   | {
@@ -13,6 +26,18 @@ export type WorkerRequest =
     }
   | {
       type: 'clearHash';
+    }
+  | {
+      type: 'loadTablebases';
+      requestId: number;
+      memoryFiles: TbMemoryFile[];
+      streamFiles: File[];
+    }
+  | {
+      type: 'probeTablebase';
+      requestId: number;
+      startFen: string;
+      uciMoves: string[];
     };
 
 export type WorkerResponse =
@@ -25,6 +50,16 @@ export type WorkerResponse =
       type: 'result';
       requestId: number;
       result: SearchResult;
+    }
+  | {
+      type: 'tbStatus';
+      requestId: number;
+      status: TbStatus;
+    }
+  | {
+      type: 'tbProbe';
+      requestId: number;
+      probe: TbProbeResult | null;
     }
   | {
       type: 'error';

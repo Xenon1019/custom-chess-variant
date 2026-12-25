@@ -111,4 +111,5 @@ export interface AnalysisStats {
   nps: number;
   timeMs: number;
   hashfull: number;
+  tbHits?: number;
 }

@@ -6,6 +6,7 @@ import type {
   PositionSnapshot,
   PvLine,
   SearchInfo,
+  TbProbeResult,
 } from '../engine';
 import {
   buildSearchLimits,
@@ -50,6 +51,7 @@ export interface UseEngineControllerOptions {
   aiMatchRunning: boolean;
   aiStepTrigger: number;
   isTerminal: boolean;
+  tbVersion?: number;
   getClockTimes: () => ClockTimes;
   onEngineMove: (uci: string) => void;
   onAiStepComplete: () => void;
@@ -63,6 +65,7 @@ export interface UseEngineControllerResult {
   whiteMateMoves: number | null;
   pvLines: PvLine[];
   analysisStats: AnalysisStats | null;
+  tbProbe: TbProbeResult | null;
   bestMoveArrow: { from: number; to: number } | null;
   analysisArrows: AnalysisArrow[];
   cancelNow: () => void;
@@ -87,10 +90,12 @@ export function useEngineController({
   aiMatchRunning,
   aiStepTrigger,
   isTerminal,
+  tbVersion = 0,
   getClockTimes,
   onEngineMove,
   onAiStepComplete,
 }: UseEngineControllerOptions): UseEngineControllerResult {
+  const [tbProbe, setTbProbe] = useState<TbProbeResult | null>(null);
   const searchGenRef = useRef(0);
   const lastHashfullRef = useRef(0);
   const matchDelayTimerRef = useRef<number | null>(null);
@@ -386,6 +391,7 @@ export function useEngineController({
         nps: info.nps,
         timeMs: info.timeMs,
         hashfull: info.hashfull,
+        tbHits: info.tbHits,
       });
     };
 
@@ -459,6 +465,7 @@ export function useEngineController({
                 : result.nodes,
             timeMs: result.timeMs,
             hashfull: lastHashfullRef.current,
+            tbHits: result.tbHits,
           });
         }
       })
@@ -629,6 +636,7 @@ export function useEngineController({
                   : result.nodes,
               timeMs: result.timeMs,
               hashfull: lastHashfullRef.current,
+              tbHits: result.tbHits,
             });
             if (result.bestMoveUci) {
               onEngineMoveRef.current(result.bestMoveUci);
@@ -692,6 +700,36 @@ export function useEngineController({
     timeControl.incMs,
   ]);
 
+  // Instant tablebase WDL/DTZ probe for Analysis Mode when viewing an ongoing position.
+  const viewMovesKey = useMemo(() => moves.slice(0, viewPly).join(' '), [moves, viewPly]);
+  useEffect(() => {
+    if (!ready || !adapter?.probeTablebase || mode !== 'analysis' || !snapshot) {
+      setTbProbe(null);
+      return;
+    }
+    if (snapshot.status.kind !== 'ongoing') {
+      setTbProbe(null);
+      return;
+    }
+    let active = true;
+    const reqMoves = viewMovesKey ? viewMovesKey.split(' ') : [];
+    adapter
+      .probeTablebase(startFen, reqMoves)
+      .then((res) => {
+        if (active) {
+          setTbProbe(res);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setTbProbe(null);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [ready, adapter, mode, startFen, viewMovesKey, snapshot, tbVersion]);
+
   return {
     engineThinking,
     matchDelayPending,
@@ -700,6 +738,7 @@ export function useEngineController({
     whiteMateMoves,
     pvLines,
     analysisStats,
+    tbProbe,
     bestMoveArrow,
     analysisArrows,
     cancelNow,

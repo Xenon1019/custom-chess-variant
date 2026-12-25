@@ -4,6 +4,8 @@
 /tb
 *.vtbw
 *.vtbd
+!gui/web/public/tb3/*.vtbw
+!gui/web/public/tb3/*.vtbd
 __pycache__/
 *.pyc
 

@@ -65,7 +65,7 @@ export default defineConfig({
               ],
             },
             workbox: {
-              globPatterns: ['**/*.{js,css,html,wasm,svg,png}'],
+              globPatterns: ['**/*.{js,css,html,wasm,svg,png,vtbw,vtbd,json}'],
               globIgnores: ['**/node_modules/**/*', 'sw.js', 'workbox-*.js', '**/piece-set-*.js'],
               cleanupOutdatedCaches: true,
               maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,

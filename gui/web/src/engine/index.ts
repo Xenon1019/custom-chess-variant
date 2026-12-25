@@ -14,6 +14,9 @@ export type {
   SearchLimits,
   SearchPvLine,
   SearchResult,
+  TbProbeResult,
+  TbStatus,
+  TbWdlCode,
 } from './types';
 export { WasmWorkerAdapter } from './wasmWorkerAdapter';
 

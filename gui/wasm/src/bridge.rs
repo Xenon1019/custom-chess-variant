@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
+use vanguard::tb::{TablebaseSet, Wdl};
 use vanguard::variant::STARTPOS_FEN;
 use vanguard::{
     evaluate_with_mode, format_san, format_san_with_legal, parse_san, score_to_mate_moves, ClockFn,
@@ -95,6 +98,7 @@ pub struct SearchInfoDto {
     pub time_ms: u64,
     pub nps: u64,
     pub hashfull: u32,
+    pub tb_hits: u64,
     pub pv_uci: Vec<String>,
     pub pv_san: Vec<String>,
 }
@@ -110,9 +114,98 @@ pub struct SearchResultDto {
     pub seldepth: u32,
     pub nodes: u64,
     pub time_ms: u64,
+    pub tb_hits: u64,
     pub pv_uci: Vec<String>,
     pub pv_san: Vec<String>,
     pub pv_lines: Vec<PvLineDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TbStatusDto {
+    pub loaded: bool,
+    pub max_men: u32,
+    pub wdl_tables: usize,
+    pub dtz_tables: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TbProbeDto {
+    pub wdl: &'static str,
+    pub dtz: Option<u16>,
+    pub optimal_moves_uci: Vec<String>,
+    pub optimal_moves_san: Vec<String>,
+}
+
+#[inline]
+const fn wdl_str(wdl: Wdl) -> &'static str {
+    match wdl {
+        Wdl::Win => "win",
+        Wdl::CursedWin => "cursed_win",
+        Wdl::Draw => "draw",
+        Wdl::BlessedLoss => "blessed_loss",
+        Wdl::Loss => "loss",
+    }
+}
+
+pub fn tb_status(tb: Option<&TablebaseSet>) -> TbStatusDto {
+    match tb {
+        Some(set) => {
+            let wdl_tables = set.wdl_table_count();
+            let dtz_tables = set.dtz_table_count();
+            TbStatusDto {
+                loaded: wdl_tables > 0,
+                max_men: set.max_men(),
+                wdl_tables,
+                dtz_tables,
+            }
+        }
+        None => TbStatusDto {
+            loaded: false,
+            max_men: 0,
+            wdl_tables: 0,
+            dtz_tables: 0,
+        },
+    }
+}
+
+pub fn probe_tablebase(
+    tb: &TablebaseSet,
+    start_fen: &str,
+    uci_moves: &[String],
+) -> Result<Option<TbProbeDto>, String> {
+    let mut pos = replay_position_board(start_fen, uci_moves)?;
+    if pos.game_status() != GameStatus::Ongoing {
+        return Ok(None);
+    }
+    let pieces = pos.occupancy().count();
+    if pieces < 3 || pieces > tb.max_men() {
+        return Ok(None);
+    }
+    let Some(wdl) = tb.probe_wdl(&pos) else {
+        return Ok(None);
+    };
+    let dtz = tb.probe_dtz(&pos).map(|p| p.dtz);
+    let legal = pos.legal_moves();
+    let (optimal_moves_uci, optimal_moves_san) =
+        if let Some(filter) = tb.filter_root_moves(&mut pos, &legal, true) {
+            let mut uci = Vec::with_capacity(filter.filtered_moves.len());
+            let mut san = Vec::with_capacity(filter.filtered_moves.len());
+            for &mv in filter.filtered_moves.as_slice() {
+                uci.push(mv.to_uci());
+                san.push(format_san_with_legal(&pos, mv, &legal).unwrap_or_else(|_| mv.to_uci()));
+            }
+            (uci, san)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+    Ok(Some(TbProbeDto {
+        wdl: wdl_str(wdl),
+        dtz,
+        optimal_moves_uci,
+        optimal_moves_san,
+    }))
 }
 
 #[inline]
@@ -331,6 +424,10 @@ impl SearchEngine {
         self.searcher.set_multi_pv(count);
     }
 
+    pub fn set_tablebases(&mut self, tb: Option<Arc<TablebaseSet>>) {
+        self.searcher.set_tablebases(tb);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn search<F>(
         &mut self,
@@ -360,6 +457,7 @@ impl SearchEngine {
                     seldepth: 0,
                     nodes: 0,
                     time_ms: 0,
+                    tb_hits: 0,
                     pv_uci: Vec::new(),
                     pv_san: Vec::new(),
                     pv_lines: Vec::new(),
@@ -376,6 +474,7 @@ impl SearchEngine {
                     seldepth: 0,
                     nodes: 0,
                     time_ms: 0,
+                    tb_hits: 0,
                     pv_uci: Vec::new(),
                     pv_san: Vec::new(),
                     pv_lines: Vec::new(),
@@ -408,6 +507,7 @@ impl SearchEngine {
                 time_ms: info.time_ms,
                 nps: info.nps,
                 hashfull: info.hashfull,
+                tb_hits: info.tb_hits,
                 pv_uci,
                 pv_san,
             };
@@ -445,6 +545,7 @@ impl SearchEngine {
             seldepth: result.seldepth,
             nodes: result.nodes,
             time_ms: result.time_ms,
+            tb_hits: result.tb_hits,
             pv_uci,
             pv_san,
             pv_lines,

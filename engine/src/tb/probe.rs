@@ -22,10 +22,21 @@ use crate::types::Piece;
 const CACHE_SETS: usize = 64;
 const CACHE_WAYS: usize = 32;
 
+/// Random-access byte source trait enabling host-provided streaming backends (e.g. Web Worker `FileReaderSync`).
+pub trait RandomAccessRead: Send + Sync {
+    fn len(&self) -> u64;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> Result<(), TbError>;
+}
+
 /// Backing storage for one `.vtbw` or `.vtbd` table.
 pub enum TbSource {
     /// Full file bytes held in RAM (cross-platform including `wasm32`; auto-used for 3-4 men WDL).
     Memory(Box<[u8]>),
+    /// Host-provided synchronous random-access reader (cross-platform including `wasm32`).
+    Custom(Box<dyn RandomAccessRead>),
     /// Random-access OS file handle (`read_exact_at` on Unix, `seek_read` on Windows).
     #[cfg(not(target_arch = "wasm32"))]
     File {
@@ -42,6 +53,7 @@ impl TbSource {
     pub fn len(&self) -> u64 {
         match self {
             TbSource::Memory(bytes) => bytes.len() as u64,
+            TbSource::Custom(reader) => reader.len(),
             #[cfg(not(target_arch = "wasm32"))]
             TbSource::File { len, .. } => *len,
         }
@@ -64,6 +76,7 @@ impl TbSource {
                 dst.copy_from_slice(&bytes[offset as usize..end as usize]);
                 Ok(())
             }
+            TbSource::Custom(reader) => reader.read_exact_at(offset, dst),
             #[cfg(all(not(target_arch = "wasm32"), unix))]
             TbSource::File { file, .. } => {
                 use std::os::unix::fs::FileExt;
@@ -360,20 +373,31 @@ impl TablebaseSet {
         }
     }
 
+    /// Loads tablebase sources (in-memory or custom streaming readers; cross-platform including `wasm32`).
+    pub fn from_sources(
+        sources: Vec<(TableKind, TbSource)>,
+        verify_payload: bool,
+    ) -> Result<Self, TbError> {
+        let mut set = Self::empty();
+        let mut next_slot = 0u16;
+        for (kind, source) in sources {
+            let loaded = LoadedTable::from_source(source, kind, next_slot, verify_payload)?;
+            next_slot = next_slot.wrapping_add(1);
+            set.insert_loaded(loaded);
+        }
+        Ok(set)
+    }
+
     /// Loads in-memory `.vtbw` / `.vtbd` byte buffers (cross-platform including `wasm32`).
     pub fn from_memory_buffers(
         buffers: Vec<(TableKind, Box<[u8]>)>,
         verify_payload: bool,
     ) -> Result<Self, TbError> {
-        let mut set = Self::empty();
-        let mut next_slot = 0u16;
-        for (kind, bytes) in buffers {
-            let loaded =
-                LoadedTable::from_source(TbSource::Memory(bytes), kind, next_slot, verify_payload)?;
-            next_slot = next_slot.wrapping_add(1);
-            set.insert_loaded(loaded);
-        }
-        Ok(set)
+        let sources = buffers
+            .into_iter()
+            .map(|(kind, bytes)| (kind, TbSource::Memory(bytes)))
+            .collect();
+        Self::from_sources(sources, verify_payload)
     }
 
     fn insert_loaded(&mut self, loaded: LoadedTable) {

@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { TbStatus } from '../engine';
 import { clampDepth, clampMovetimeMs } from '../state/gameReducer';
 import { BOARD_THEME_LIST, type BoardThemeId } from '../theme/boardThemes';
 import { PIECE_SET_LIST, type PieceSetId } from '../theme/pieceSets';
@@ -13,11 +14,20 @@ export interface GameSettingsPanelProps {
   soundMuted: boolean;
   autoFlipPassAndPlay: boolean;
   engineConfig: EngineConfig;
+  tbStatus?: TbStatus | null;
+  tbSourceLabel?: string | null;
+  tbLoading?: boolean;
+  tbError?: string | null;
+  tbNeedsReconnect?: boolean;
   onChangeTheme: (themeId: BoardThemeId) => void;
   onChangePieceSet: (pieceSetId: PieceSetId) => void;
   onToggleSound: () => void;
   onToggleAutoFlipPassAndPlay: () => void;
   onUpdateEngineConfig: (patch: Partial<EngineConfig>) => void;
+  onPickTablebaseFolder?: () => void;
+  onSelectTablebaseFiles?: (files: File[]) => void;
+  onReconnectTablebases?: () => void;
+  onResetTablebases?: () => void;
 }
 
 const STRENGTH_OPTIONS: Array<{ id: StrengthPreset; label: string }> = [
@@ -36,14 +46,24 @@ export function GameSettingsPanel({
   soundMuted,
   autoFlipPassAndPlay,
   engineConfig,
+  tbStatus = null,
+  tbSourceLabel = null,
+  tbLoading = false,
+  tbError = null,
+  tbNeedsReconnect = false,
   onChangeTheme,
   onChangePieceSet,
   onToggleSound,
   onToggleAutoFlipPassAndPlay,
   onUpdateEngineConfig,
+  onPickTablebaseFolder,
+  onSelectTablebaseFiles,
+  onReconnectTablebases,
+  onResetTablebases,
 }: GameSettingsPanelProps) {
   const [depthDraft, setDepthDraft] = useState(String(engineConfig.customDepth));
   const [movetimeDraft, setMovetimeDraft] = useState(String(engineConfig.customMovetimeMs));
+  const tbInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setDepthDraft(String(engineConfig.customDepth));
@@ -350,6 +370,102 @@ export function GameSettingsPanel({
             </div>
           )}
         </>
+      )}
+
+      {(onPickTablebaseFolder || onSelectTablebaseFiles) && (
+        <div
+          className="flex flex-col gap-1.5 border-t pt-2.5"
+          style={{ borderColor: 'var(--border)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+              Tablebases
+            </span>
+            <span
+              className="font-mono-tabular text-[11px]"
+              style={{ color: 'var(--text-primary)' }}
+            >
+              {tbLoading
+                ? 'Loading...'
+                : tbStatus?.loaded
+                  ? tbSourceLabel
+                    ? `${tbSourceLabel}: ${tbStatus.maxMen}-men (${tbStatus.wdlTables})`
+                    : `Built-in ${tbStatus.maxMen}-men (${tbStatus.wdlTables})`
+                  : 'None'}
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {tbNeedsReconnect && onReconnectTablebases && (
+              <button
+                type="button"
+                disabled={tbLoading}
+                onClick={onReconnectTablebases}
+                className="min-h-[44px] flex-1 rounded border px-2.5 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50 lg:min-h-[34px]"
+                style={{
+                  backgroundColor: 'var(--accent)',
+                  borderColor: 'var(--accent)',
+                  color: '#ffffff',
+                }}
+              >
+                Reconnect tb/
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={tbLoading}
+              onClick={() => {
+                if (onPickTablebaseFolder) {
+                  onPickTablebaseFolder();
+                } else {
+                  tbInputRef.current?.click();
+                }
+              }}
+              className="min-h-[44px] flex-1 rounded border px-2.5 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50 lg:min-h-[34px]"
+              style={{
+                backgroundColor: 'var(--bg-elevated)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              Load tb/ Folder
+            </button>
+            {tbSourceLabel && onResetTablebases && (
+              <button
+                type="button"
+                disabled={tbLoading}
+                onClick={onResetTablebases}
+                className="min-h-[44px] rounded border px-2.5 text-xs font-semibold transition-all hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-50 lg:min-h-[34px]"
+                style={{
+                  backgroundColor: 'var(--bg-app)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-muted)',
+                }}
+              >
+                Reset
+              </button>
+            )}
+          </div>
+          <input
+            ref={tbInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            aria-label="Select tablebase folder"
+            {...({ webkitdirectory: '' } as Record<string, string>)}
+            onChange={(e) => {
+              const list = e.target.files ? Array.from(e.target.files) : [];
+              e.target.value = '';
+              if (list.length > 0 && onSelectTablebaseFiles) {
+                onSelectTablebaseFiles(list);
+              }
+            }}
+          />
+          {tbError && (
+            <span className="text-[11px]" style={{ color: 'var(--status-mate)' }}>
+              {tbError}
+            </span>
+          )}
+        </div>
       )}
     </section>
   );

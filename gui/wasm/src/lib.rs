@@ -1,7 +1,10 @@
 pub mod bridge;
 
+use std::sync::Arc;
+
 use serde::Serialize;
 use serde_wasm_bindgen::Serializer;
+use vanguard::tb::{RandomAccessRead, TableKind, TablebaseSet, TbError, TbSource};
 use wasm_bindgen::prelude::*;
 
 use crate::bridge::{SearchEngine, SearchLimitsDto};
@@ -100,6 +103,16 @@ impl WasmSearcher {
         self.inner.set_multi_pv(count as usize);
     }
 
+    #[wasm_bindgen(js_name = setTablebases)]
+    pub fn set_tablebases(&mut self, tb: &WasmTablebases) {
+        self.inner.set_tablebases(Some(Arc::clone(&tb.inner)));
+    }
+
+    #[wasm_bindgen(js_name = clearTablebases)]
+    pub fn clear_tablebases(&mut self) {
+        self.inner.set_tablebases(None);
+    }
+
     pub fn search(
         &mut self,
         start_fen: &str,
@@ -136,5 +149,120 @@ impl WasmSearcher {
             .map_err(err_js)?;
 
         to_js(&result)
+    }
+}
+
+/// Bridges a synchronous JS random-access reader callback (e.g. Web Worker `FileReaderSync`)
+/// into `vanguard::tb::RandomAccessRead`.
+struct JsReadAtSource {
+    len: u64,
+    read_fn: js_sys::Function,
+}
+
+// SAFETY: Only constructed and used inside a single-threaded JavaScript Web Worker context.
+unsafe impl Send for JsReadAtSource {}
+unsafe impl Sync for JsReadAtSource {}
+
+impl RandomAccessRead for JsReadAtSource {
+    fn len(&self) -> u64 {
+        self.len
+    }
+
+    fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> Result<(), TbError> {
+        let val = self
+            .read_fn
+            .call2(
+                &JsValue::NULL,
+                &JsValue::from_f64(offset as f64),
+                &JsValue::from_f64(dst.len() as f64),
+            )
+            .map_err(|e| TbError::Io(format!("JS readAt failed: {e:?}")))?;
+        let arr = js_sys::Uint8Array::new(&val);
+        if arr.length() as usize != dst.len() {
+            return Err(TbError::Io(format!(
+                "JS readAt returned {} bytes (expected {})",
+                arr.length(),
+                dst.len()
+            )));
+        }
+        arr.copy_to(dst);
+        Ok(())
+    }
+}
+
+#[wasm_bindgen]
+pub struct WasmTablebases {
+    inner: Arc<TablebaseSet>,
+}
+
+#[wasm_bindgen]
+impl WasmTablebases {
+    pub fn status(&self) -> Result<JsValue, JsValue> {
+        to_js(&bridge::tb_status(Some(self.inner.as_ref())))
+    }
+
+    pub fn probe(&self, start_fen: &str, uci_moves: Vec<String>) -> Result<JsValue, JsValue> {
+        let result =
+            bridge::probe_tablebase(self.inner.as_ref(), start_fen, &uci_moves).map_err(err_js)?;
+        to_js(&result)
+    }
+}
+
+#[wasm_bindgen]
+pub struct WasmTablebasesBuilder {
+    sources: Vec<(TableKind, TbSource)>,
+}
+
+impl Default for WasmTablebasesBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[wasm_bindgen]
+impl WasmTablebasesBuilder {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            sources: Vec::new(),
+        }
+    }
+
+    #[wasm_bindgen(js_name = addMemoryTable)]
+    pub fn add_memory_table(&mut self, is_dtz: bool, bytes: &[u8]) {
+        let kind = if is_dtz {
+            TableKind::Dtz
+        } else {
+            TableKind::Wdl
+        };
+        self.sources
+            .push((kind, TbSource::Memory(bytes.to_vec().into_boxed_slice())));
+    }
+
+    #[wasm_bindgen(js_name = addStreamTable)]
+    pub fn add_stream_table(&mut self, is_dtz: bool, len: f64, read_at: js_sys::Function) {
+        let kind = if is_dtz {
+            TableKind::Dtz
+        } else {
+            TableKind::Wdl
+        };
+        let len_u64 = if len.is_finite() && len >= 0.0 {
+            len as u64
+        } else {
+            0
+        };
+        let reader = JsReadAtSource {
+            len: len_u64,
+            read_fn: read_at,
+        };
+        self.sources
+            .push((kind, TbSource::Custom(Box::new(reader))));
+    }
+
+    pub fn build(self) -> Result<WasmTablebases, JsValue> {
+        let set = TablebaseSet::from_sources(self.sources, false).map_err(|e| err_js(e.to_string()))?;
+        Ok(WasmTablebases {
+            inner: Arc::new(set),
+        })
     }
 }

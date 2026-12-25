@@ -378,3 +378,74 @@ fn parse_move_sequence_handles_edge_cases() {
     let err = parse_move_sequence(STARTPOS_FEN, "1. d3 e1e8").unwrap_err();
     assert!(err.contains("ply 2"), "unexpected error: {err}");
 }
+
+#[test]
+fn tablebase_custom_source_probe_and_search_hits() {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use vanguard::tb::{RandomAccessRead, TableKind, TablebaseSet, TbError, TbSource};
+    use vanguard_wasm::bridge::{probe_tablebase, tb_status};
+
+    struct SliceReader(Box<[u8]>);
+    impl RandomAccessRead for SliceReader {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> Result<(), TbError> {
+            let s = offset as usize;
+            let e = s + dst.len();
+            if e > self.0.len() {
+                return Err(TbError::InvalidBlock("oob"));
+            }
+            dst.copy_from_slice(&self.0[s..e]);
+            Ok(())
+        }
+    }
+
+    let tb_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web/public/tb3");
+    let wdl = fs::read(tb_dir.join("KQvK.vtbw")).unwrap().into_boxed_slice();
+    let dtz = fs::read(tb_dir.join("KQvK.vtbd")).unwrap().into_boxed_slice();
+
+    let tb = Arc::new(
+        TablebaseSet::from_sources(
+            vec![
+                (TableKind::Wdl, TbSource::Memory(wdl)),
+                (TableKind::Dtz, TbSource::Custom(Box::new(SliceReader(dtz)))),
+            ],
+            true,
+        )
+        .unwrap(),
+    );
+
+    let status = tb_status(Some(tb.as_ref()));
+    assert!(status.loaded);
+    assert_eq!(status.max_men, 3);
+    assert_eq!(status.wdl_tables, 1);
+    assert_eq!(status.dtz_tables, 1);
+
+    let fen = "8/8/8/4k3/8/5K2/3Q4/8 w - - 0 1";
+    let probe = probe_tablebase(tb.as_ref(), fen, &[]).unwrap().unwrap();
+    assert_eq!(probe.wdl, "win");
+    assert!(probe.dtz.is_some());
+    assert!(!probe.optimal_moves_uci.is_empty());
+
+    let mut engine = SearchEngine::new(Some(4));
+    engine.set_tablebases(Some(Arc::clone(&tb)));
+    let res = engine
+        .search(
+            fen,
+            &[],
+            &SearchLimitsDto {
+                max_depth: Some(2),
+                ..Default::default()
+            },
+            true,
+            None,
+            1,
+            |_| {},
+        )
+        .unwrap();
+    assert!(res.best_move_uci.is_some());
+    assert!(res.tb_hits > 0, "expected TB hits in WASM SearchEngine");
+}

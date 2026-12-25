@@ -1,4 +1,5 @@
-import type { EvalMode, GameStatusDto, PvLine } from '../engine';
+import type { EvalMode, GameStatusDto, PvLine, TbProbeResult } from '../engine';
+import { formatScoreText } from '../state/scoreFormat';
 import type { AnalysisStats, NotationMode } from '../state/gameTypes';
 
 export interface AnalysisPanelProps {
@@ -10,6 +11,7 @@ export interface AnalysisPanelProps {
   whiteMateMoves: number | null;
   pvLines: PvLine[];
   stats: AnalysisStats | null;
+  tbProbe?: TbProbeResult | null;
   terminalStatus: GameStatusDto;
   error: string | null;
   hoveredRank?: number | null;
@@ -35,28 +37,21 @@ function pvBoxHeightClass(multiPv: number): string {
   return 'h-[6.75rem] lg:h-[4.75rem]';
 }
 
-function formatScore(
-  scoreCp: number | null,
-  mateMoves: number | null,
-  terminalStatus?: GameStatusDto,
-): string {
-  if (terminalStatus && terminalStatus.kind !== 'ongoing') {
-    if (terminalStatus.kind === 'draw') {
-      return '0.00';
-    }
-    return terminalStatus.winner === 'w' ? '1-0' : '0-1';
+function formatTbBadge(probe: TbProbeResult): string {
+  const label =
+    probe.wdl === 'win'
+      ? 'TB Win'
+      : probe.wdl === 'cursed_win'
+        ? 'TB Cursed'
+        : probe.wdl === 'draw'
+          ? 'TB Draw'
+          : probe.wdl === 'blessed_loss'
+            ? 'TB Blessed'
+            : 'TB Loss';
+  if (probe.wdl === 'draw' || probe.dtz === null) {
+    return label;
   }
-  if (mateMoves !== null) {
-    return `${mateMoves > 0 ? '+' : '-'}M${Math.abs(mateMoves)}`;
-  }
-  if (scoreCp === null) {
-    return '—';
-  }
-  const pawns = scoreCp / 100;
-  if (Math.abs(pawns) < 0.005) {
-    return '0.00';
-  }
-  return `${pawns > 0 ? '+' : ''}${pawns.toFixed(2)}`;
+  return `${label} · DTZ ${probe.dtz}`;
 }
 
 function formatNodes(nodes: number): string {
@@ -88,6 +83,7 @@ export function AnalysisPanel({
   whiteMateMoves,
   pvLines,
   stats,
+  tbProbe = null,
   terminalStatus,
   error,
   hoveredRank = null,
@@ -113,7 +109,7 @@ export function AnalysisPanel({
             className="font-mono-tabular inline-block min-w-[7ch] shrink-0 text-base font-bold"
             style={{ color: 'var(--text-primary)' }}
           >
-            {formatScore(whiteScoreCp, whiteMateMoves, terminalStatus)}
+            {formatScoreText(whiteScoreCp, whiteMateMoves, terminalStatus)}
           </span>
           <span
             className="hidden rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase sm:inline"
@@ -121,6 +117,15 @@ export function AnalysisPanel({
           >
             {evalMode}
           </span>
+          {tbProbe && isOngoing && (
+            <span
+              data-tb-badge="true"
+              className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-semibold"
+              style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--accent)' }}
+            >
+              {formatTbBadge(tbProbe)}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -195,7 +200,7 @@ export function AnalysisPanel({
       </div>
 
       <div
-        className="font-mono-tabular grid h-4 grid-cols-3 items-center gap-1 overflow-hidden whitespace-nowrap text-[11px] leading-4"
+        className={`font-mono-tabular grid h-4 ${stats && stats.tbHits && stats.tbHits > 0 ? 'grid-cols-4' : 'grid-cols-3'} items-center gap-1 overflow-hidden whitespace-nowrap text-[11px] leading-4`}
         style={{ color: 'var(--text-muted)' }}
       >
         <span className="truncate">
@@ -204,6 +209,9 @@ export function AnalysisPanel({
         <span className="truncate">
           nodes {stats ? formatNodes(stats.nodes) : '—'}
         </span>
+        {stats && stats.tbHits && stats.tbHits > 0 ? (
+          <span className="truncate">tb {formatNodes(stats.tbHits)}</span>
+        ) : null}
         <span className="truncate text-right">
           {stats ? formatNps(stats.nps) : '—'}
         </span>
@@ -264,7 +272,7 @@ export function AnalysisPanel({
                   className="inline-block w-[7ch] shrink-0 font-semibold"
                   style={{ color: 'var(--text-primary)' }}
                 >
-                  {formatScore(line.scoreCp, line.mateMoves)}
+                  {formatScoreText(line.scoreCp, line.mateMoves)}
                 </span>
                 <span
                   className={multiPv > 1 ? 'min-w-0 flex-1 truncate text-left' : 'min-w-0 flex-1 break-words text-left'}

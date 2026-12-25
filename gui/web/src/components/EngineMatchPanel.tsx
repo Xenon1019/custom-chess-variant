@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ColorCode, EvalMode, GameStatusDto, PvLine } from '../engine';
 import { clampDepth, clampMovetimeMs } from '../state/gameReducer';
+import { formatScoreText } from '../state/scoreFormat';
 import {
   MATCH_MOVE_DELAY_OPTIONS,
   type AnalysisStats,
@@ -28,30 +29,6 @@ export interface EngineMatchPanelProps {
   onSwapSides: () => void;
   onChangeMoveDelay: (ms: number) => void;
   onUpdateEngineConfig: (side: ColorCode, patch: Partial<EngineConfig>) => void;
-}
-
-function formatScore(
-  scoreCp: number | null,
-  mateMoves: number | null,
-  terminalStatus: GameStatusDto,
-): string {
-  if (terminalStatus.kind !== 'ongoing') {
-    if (terminalStatus.kind === 'draw') {
-      return '0.00';
-    }
-    return terminalStatus.winner === 'w' ? '1-0' : '0-1';
-  }
-  if (mateMoves !== null) {
-    return `${mateMoves > 0 ? '+' : '-'}M${Math.abs(mateMoves)}`;
-  }
-  if (scoreCp === null) {
-    return '—';
-  }
-  const pawns = scoreCp / 100;
-  if (Math.abs(pawns) < 0.005) {
-    return '0.00';
-  }
-  return `${pawns > 0 ? '+' : ''}${pawns.toFixed(2)}`;
 }
 
 function formatNodes(nodes: number): string {
@@ -284,7 +261,7 @@ export function EngineMatchPanel({
             className="font-mono-tabular inline-block min-w-[7ch] shrink-0 text-base font-bold"
             style={{ color: 'var(--text-primary)' }}
           >
-            {formatScore(whiteScoreCp, whiteMateMoves, terminalStatus)}
+            {formatScoreText(whiteScoreCp, whiteMateMoves, terminalStatus)}
           </span>
           <span
             className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase"

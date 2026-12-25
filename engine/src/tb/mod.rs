@@ -15,7 +15,7 @@ pub use format::{
 pub use index::{
     decode_state, encode_position, table_layout, DecodedState, MaterialKey, TableLayout,
 };
-pub use probe::{RootTbFilter, TablebaseSet, TbSource};
+pub use probe::{RandomAccessRead, RootTbFilter, TablebaseSet, TbSource};
 
 /// Score assigned to a tablebase win at ply 0 (kept strictly below `MATE_THRESHOLD = 28_000`).
 pub const TB_WIN_SCORE: i32 = 27_000;

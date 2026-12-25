@@ -1,4 +1,5 @@
 import type { GameStatusDto } from '../engine';
+import { computeEvalBarDisplay } from '../state/scoreFormat';
 
 export interface EvalBarProps {
   scoreCp: number | null;
@@ -8,47 +9,6 @@ export interface EvalBarProps {
   orientation?: 'vertical' | 'horizontal';
 }
 
-function computeEvalDisplay(
-  scoreCp: number | null,
-  mateMoves: number | null,
-  terminalStatus?: GameStatusDto,
-): { whitePct: number; label: string; favorsWhite: boolean } {
-  if (terminalStatus && terminalStatus.kind !== 'ongoing') {
-    if (terminalStatus.kind === 'draw') {
-      return { whitePct: 50, label: '0.0', favorsWhite: true };
-    }
-    const whiteWins = terminalStatus.winner === 'w';
-    return {
-      whitePct: whiteWins ? 100 : 0,
-      label: whiteWins ? '1-0' : '0-1',
-      favorsWhite: whiteWins,
-    };
-  }
-
-  if (mateMoves !== null) {
-    const favorsWhite = mateMoves > 0;
-    const abs = Math.abs(mateMoves);
-    return {
-      whitePct: favorsWhite ? 100 : 0,
-      label: `${favorsWhite ? '' : '-'}M${abs}`,
-      favorsWhite,
-    };
-  }
-
-  if (scoreCp === null) {
-    return { whitePct: 50, label: '—', favorsWhite: true };
-  }
-
-  const logistic = 50 + 50 * (2 / (1 + Math.exp(-0.0038 * scoreCp)) - 1);
-  const whitePct = Math.max(4, Math.min(96, logistic));
-  const pawns = scoreCp / 100;
-  const formatted =
-    Math.abs(pawns) < 0.05
-      ? '0.0'
-      : `${pawns > 0 ? '+' : ''}${pawns.toFixed(1)}`;
-  return { whitePct, label: formatted, favorsWhite: scoreCp >= 0 };
-}
-
 export function EvalBar({
   scoreCp,
   mateMoves,
@@ -56,7 +16,7 @@ export function EvalBar({
   terminalStatus,
   orientation = 'vertical',
 }: EvalBarProps) {
-  const { whitePct, label, favorsWhite } = computeEvalDisplay(
+  const { whitePct, label, favorsWhite } = computeEvalBarDisplay(
     scoreCp,
     mateMoves,
     terminalStatus,

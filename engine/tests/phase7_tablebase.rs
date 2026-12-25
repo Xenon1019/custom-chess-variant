@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use vanguard::eval::{self, EvalMode};
 use vanguard::tb::format::{compute_header_fnv64, FNV1A_OFFSET_BASIS};
 use vanguard::tb::{
-    compress_lz4_block, fnv1a_64, pack_wdl_base5, table_layout, MaterialKey, TableFileHeader,
-    TableKind, TablebaseSet, Wdl, BLOCK_RAW_SIZE, FLAG_LZ4_BLOCKS, HEADER_LEN, TB_FORMAT_VERSION,
-    TB_THRESHOLD, TB_WIN_SCORE,
+    compress_lz4_block, fnv1a_64, pack_wdl_base5, table_layout, MaterialKey, RandomAccessRead,
+    TableFileHeader, TableKind, TablebaseSet, TbError, TbSource, Wdl, BLOCK_RAW_SIZE,
+    FLAG_LZ4_BLOCKS, HEADER_LEN, TB_FORMAT_VERSION, TB_THRESHOLD, TB_WIN_SCORE,
 };
 use vanguard::tt::{Bound, TranspositionTable};
 use vanguard::{
@@ -188,4 +188,44 @@ fn uci_advertises_syzygy_options_aliases_and_tbhits() {
     assert!(output.contains("option name SyzygyProbeLimit type spin default 5 min 0 max 5"));
     assert!(output.contains("option name Syzygy50MoveRule type check default true"));
     assert!(output.contains(" tbhits 0 "), "missing tbhits in: {output}");
+}
+
+struct VecReader(Box<[u8]>);
+
+impl RandomAccessRead for VecReader {
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> Result<(), TbError> {
+        let start = offset as usize;
+        let end = start + dst.len();
+        if end > self.0.len() {
+            return Err(TbError::InvalidBlock("out of bounds"));
+        }
+        dst.copy_from_slice(&self.0[start..end]);
+        Ok(())
+    }
+}
+
+#[test]
+fn custom_random_access_source_matches_memory_source() {
+    let key = MaterialKey::from_name("KQvK").unwrap();
+    let layout = table_layout(key);
+    let raw_wdl = pack_wdl_base5(&vec![Wdl::Win; layout.num_states as usize]);
+    let wdl_bytes = build_memory_table(key, TableKind::Wdl, &raw_wdl);
+
+    let mem_tb =
+        TablebaseSet::from_memory_buffers(vec![(TableKind::Wdl, wdl_bytes.clone())], true).unwrap();
+    let custom_tb = TablebaseSet::from_sources(
+        vec![(TableKind::Wdl, TbSource::Custom(Box::new(VecReader(wdl_bytes))))],
+        true,
+    )
+    .unwrap();
+
+    let pos = Position::from_fen("8/8/8/4k3/8/5K2/3Q4/8 w - - 0 1").unwrap();
+    assert_eq!(custom_tb.max_men(), mem_tb.max_men());
+    assert_eq!(custom_tb.wdl_table_count(), mem_tb.wdl_table_count());
+    assert_eq!(custom_tb.probe_wdl(&pos), mem_tb.probe_wdl(&pos));
+    assert_eq!(custom_tb.probe_wdl(&pos), Some(Wdl::Win));
 }

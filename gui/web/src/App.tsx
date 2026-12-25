@@ -5,6 +5,7 @@ import {
   type ColorCode,
   type EngineAdapter,
   type PositionSnapshot,
+  type TbStatus,
 } from './engine';
 import { AnalysisPanel } from './components/AnalysisPanel';
 import { Board } from './components/Board/Board';
@@ -25,6 +26,15 @@ import { usePwaUpdate } from './hooks/usePwaUpdate';
 import { PieceSetContext, usePieceSetLoader } from './theme/pieceSets/PieceSetContext';
 import { computeMaterialDisplay } from './state/material';
 import { formatPgnGame } from './state/pgn';
+import {
+  clearTbDirectoryHandle,
+  collectTablebaseFilesFromHandle,
+  loadTbDirectoryHandle,
+  pickTablebaseDirectory,
+  saveTbDirectoryHandle,
+  supportsDirectoryPicker,
+  type PermissionHandle,
+} from './state/tbStorage';
 import { computeTreeSan } from './state/treeSan';
 import {
   getChildIndexPath,
@@ -93,6 +103,13 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   const [mobileTab, setMobileTab] = useState<MobileTab>('moves');
   const [premove, setPremove] = useState<{ from: number; to: number } | null>(null);
   const [hoveredPvRank, setHoveredPvRank] = useState<number | null>(null);
+  const [tbStatus, setTbStatus] = useState<TbStatus | null>(null);
+  const [tbSourceLabel, setTbSourceLabel] = useState<string | null>(null);
+  const [tbLoading, setTbLoading] = useState(false);
+  const [tbError, setTbError] = useState<string | null>(null);
+  const [tbVersion, setTbVersion] = useState(0);
+  const [savedTbHandle, setSavedTbHandle] = useState<PermissionHandle | null>(null);
+  const [tbNeedsReconnect, setTbNeedsReconnect] = useState(false);
   const pwaUpdate = usePwaUpdate();
 
   const [state, dispatch] = useReducer(gameReducer, undefined, () =>
@@ -144,6 +161,45 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
         }
         hydratedRef.current = true;
         setAdapterReady(true);
+        if (adapter.getTablebaseStatus) {
+          setTbStatus(adapter.getTablebaseStatus());
+        }
+        // Best-effort restore of a previously granted Chromium tb/ folder handle.
+        if (adapter.loadTablebaseFiles && supportsDirectoryPicker()) {
+          void loadTbDirectoryHandle().then(async (handle) => {
+            if (!active || !handle) {
+              return;
+            }
+            setSavedTbHandle(handle);
+            const perm = await handle.queryPermission?.({ mode: 'read' }).catch(() => 'prompt');
+            if (!active) {
+              return;
+            }
+            if (perm === 'granted') {
+              setTbLoading(true);
+              try {
+                const files = await collectTablebaseFilesFromHandle(handle);
+                if (active && files.length > 0) {
+                  const status = await adapter.loadTablebaseFiles!(files);
+                  if (active) {
+                    setTbStatus(status);
+                    setTbSourceLabel(handle.name || 'tb/');
+                    setTbNeedsReconnect(false);
+                    setTbVersion((v) => v + 1);
+                  }
+                }
+              } catch {
+                // Keep built-in 3-men fallback.
+              } finally {
+                if (active) {
+                  setTbLoading(false);
+                }
+              }
+            } else {
+              setTbNeedsReconnect(true);
+            }
+          });
+        }
       })
       .catch((err: unknown) => {
         if (!active) {
@@ -477,6 +533,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
     aiMatchRunning: state.aiMatchRunning,
     aiStepTrigger,
     isTerminal: isLiveTerminal,
+    tbVersion,
     getClockTimes: getClockRemainingTimes,
     onEngineMove: handleEngineMove,
     onAiStepComplete: handleAiStepComplete,
@@ -486,6 +543,86 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
   useEffect(() => {
     setMatchDelayActive(engine.matchDelayPending);
   }, [engine.matchDelayPending]);
+
+  const handleSelectTablebaseFiles = useCallback(async (files: File[], label?: string) => {
+    const adapter = adapterRef.current;
+    if (!adapter?.loadTablebaseFiles) {
+      return;
+    }
+    setTbLoading(true);
+    setTbError(null);
+    try {
+      const status = await adapter.loadTablebaseFiles(files);
+      setTbStatus(status);
+      setTbSourceLabel(status.loaded ? (label ?? 'tb/') : null);
+      setTbNeedsReconnect(false);
+      setTbVersion((v) => v + 1);
+      if (!status.loaded) {
+        setTbError('No valid .vtbw/.vtbd tablebase files found.');
+      }
+    } catch (err) {
+      setTbError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTbLoading(false);
+    }
+  }, []);
+
+  const handlePickTablebaseFolder = useCallback(async () => {
+    if (!supportsDirectoryPicker()) {
+      return;
+    }
+    try {
+      const handle = await pickTablebaseDirectory();
+      if (!handle) {
+        return;
+      }
+      setSavedTbHandle(handle);
+      await saveTbDirectoryHandle(handle);
+      const files = await collectTablebaseFilesFromHandle(handle);
+      await handleSelectTablebaseFiles(files, handle.name || 'tb/');
+    } catch (err) {
+      // Ignore user cancelling the folder picker.
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
+      setTbError(err instanceof Error ? err.message : String(err));
+    }
+  }, [handleSelectTablebaseFiles]);
+
+  const handleReconnectTablebases = useCallback(async () => {
+    if (!savedTbHandle) {
+      return;
+    }
+    try {
+      const perm = await savedTbHandle.requestPermission?.({ mode: 'read' });
+      if (perm !== 'granted') {
+        return;
+      }
+      const files = await collectTablebaseFilesFromHandle(savedTbHandle);
+      await handleSelectTablebaseFiles(files, savedTbHandle.name || 'tb/');
+    } catch (err) {
+      setTbError(err instanceof Error ? err.message : String(err));
+    }
+  }, [savedTbHandle, handleSelectTablebaseFiles]);
+
+  const handleResetTablebases = useCallback(async () => {
+    const adapter = adapterRef.current;
+    await clearTbDirectoryHandle();
+    setSavedTbHandle(null);
+    setTbNeedsReconnect(false);
+    setTbSourceLabel(null);
+    setTbError(null);
+    if (adapter?.resetTablebasesToBuiltin) {
+      setTbLoading(true);
+      try {
+        const status = await adapter.resetTablebasesToBuiltin();
+        setTbStatus(status);
+        setTbVersion((v) => v + 1);
+      } finally {
+        setTbLoading(false);
+      }
+    }
+  }, []);
 
   // Auto-pause Engine vs Engine when the game reaches a terminal state.
   useEffect(() => {
@@ -1350,6 +1487,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               whiteMateMoves={engine.whiteMateMoves}
               pvLines={engine.pvLines}
               stats={engine.analysisStats}
+              tbProbe={engine.tbProbe}
               terminalStatus={viewSnapshot?.status ?? { kind: 'ongoing' }}
               error={engine.searchError}
               hoveredRank={hoveredPvRank}
@@ -1546,6 +1684,11 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               soundMuted={state.soundMuted}
               autoFlipPassAndPlay={state.autoFlipPassAndPlay}
               engineConfig={state.engineConfig}
+              tbStatus={tbStatus}
+              tbSourceLabel={tbSourceLabel}
+              tbLoading={tbLoading}
+              tbError={tbError}
+              tbNeedsReconnect={tbNeedsReconnect}
               onChangeTheme={(themeId) => dispatch({ type: 'SET_THEME', themeId })}
               onChangePieceSet={(pieceSetId) => dispatch({ type: 'SET_PIECE_SET', pieceSetId })}
               onToggleSound={() => dispatch({ type: 'TOGGLE_SOUND' })}
@@ -1555,6 +1698,16 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
               onUpdateEngineConfig={(patch) =>
                 dispatch({ type: 'UPDATE_ENGINE_CONFIG', patch })
               }
+              onPickTablebaseFolder={
+                activeAdapter?.loadTablebaseFiles && supportsDirectoryPicker()
+                  ? handlePickTablebaseFolder
+                  : undefined
+              }
+              onSelectTablebaseFiles={
+                activeAdapter?.loadTablebaseFiles ? handleSelectTablebaseFiles : undefined
+              }
+              onReconnectTablebases={handleReconnectTablebases}
+              onResetTablebases={handleResetTablebases}
             />
             {canResign && (
               <button
