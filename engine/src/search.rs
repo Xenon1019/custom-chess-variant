@@ -71,6 +71,15 @@ pub const fn score_to_mate_moves(score: i32) -> Option<i32> {
     }
 }
 
+#[inline]
+fn apply_root_tb_score(search_score: i32, root_tb_score: Option<i32>) -> i32 {
+    if search_score.abs() >= MATE_THRESHOLD {
+        search_score
+    } else {
+        root_tb_score.unwrap_or(search_score)
+    }
+}
+
 /// Vanguard-exact Static Exchange Evaluation (SEE) in centipawns.
 /// Always uses `attacks::knight_attackers_to` to respect orthogonal 2-then-1 asymmetry and x-ray unblocking.
 pub fn see(pos: &Position, mv: Move) -> i32 {
@@ -533,12 +542,14 @@ impl Searcher {
 
         let root_pieces = root_pos.occupancy().count();
         let mut single_tb_root_move = false;
+        let mut root_tb_score: Option<i32> = None;
         if root_pieces <= configured_tb_limit {
             if let Some(tb) = &self.tb {
                 if let Some(filter) =
                     tb.filter_root_moves(&mut root_pos, &root_moves, self.tb_50_move_rule)
                 {
                     self.tb_hits += filter.probes;
+                    root_tb_score = Some(filter.root_score());
                     root_moves = filter.filtered_moves;
                     // Stage 2: lower in-tree WDL cardinality strictly below root piece count so
                     // search resolves shortest actual mates and clean PVs among optimal moves.
@@ -569,6 +580,7 @@ impl Searcher {
                 effective_multi_pv,
                 max_depth,
                 limits,
+                root_tb_score,
                 &tm,
                 &mut on_info,
             );
@@ -576,6 +588,7 @@ impl Searcher {
 
         let mut best_move = root_moves[0];
         let mut best_score: i32 = 0;
+        let mut reported_score: i32 = root_tb_score.unwrap_or(0);
         let mut completed_depth = 0u32;
         let mut best_pv = vec![best_move];
 
@@ -583,7 +596,7 @@ impl Searcher {
         if self.stop_flag.load(Ordering::Relaxed) {
             return SearchResult {
                 best_move: Some(best_move),
-                score: 0,
+                score: reported_score,
                 depth: 0,
                 seldepth: 0,
                 nodes: 0,
@@ -592,7 +605,7 @@ impl Searcher {
                 pv: best_pv.clone(),
                 pv_lines: vec![PvLine {
                     multipv: 1,
-                    score: 0,
+                    score: reported_score,
                     pv: best_pv,
                 }],
             };
@@ -646,6 +659,7 @@ impl Searcher {
                 best_pv = self.pv_table[0][..pv_len].to_vec();
             }
             best_score = score;
+            reported_score = apply_root_tb_score(score, root_tb_score);
             completed_depth = depth;
 
             let time_ms = tm.elapsed_ms();
@@ -659,7 +673,7 @@ impl Searcher {
                 depth,
                 seldepth: self.seldepth,
                 multipv: 1,
-                score,
+                score: reported_score,
                 nodes: self.nodes,
                 time_ms,
                 nps,
@@ -680,7 +694,7 @@ impl Searcher {
 
         SearchResult {
             best_move: Some(best_move),
-            score: best_score,
+            score: reported_score,
             depth: completed_depth,
             seldepth: self.seldepth,
             nodes: self.nodes,
@@ -689,7 +703,7 @@ impl Searcher {
             pv: best_pv.clone(),
             pv_lines: vec![PvLine {
                 multipv: 1,
-                score: best_score,
+                score: reported_score,
                 pv: best_pv,
             }],
         }
@@ -703,6 +717,7 @@ impl Searcher {
         effective_multi_pv: usize,
         max_depth: u32,
         limits: &SearchLimits,
+        root_tb_score: Option<i32>,
         tm: &TimeManager,
         on_info: &mut F,
     ) -> SearchResult
@@ -752,7 +767,7 @@ impl Searcher {
             .enumerate()
             .map(|(idx, e)| PvLine {
                 multipv: (idx + 1) as u32,
-                score: e.score,
+                score: root_tb_score.unwrap_or(e.score),
                 pv: e.pv.clone(),
             })
             .collect();
@@ -760,7 +775,7 @@ impl Searcher {
         if self.stop_flag.load(Ordering::Relaxed) {
             return SearchResult {
                 best_move: Some(best_lines[0].pv[0]),
-                score: 0,
+                score: best_lines[0].score,
                 depth: 0,
                 seldepth: 0,
                 nodes: 0,
@@ -878,7 +893,7 @@ impl Searcher {
                         .enumerate()
                         .map(|(idx, e)| PvLine {
                             multipv: (idx + 1) as u32,
-                            score: e.score,
+                            score: apply_root_tb_score(e.score, root_tb_score),
                             pv: e.pv.clone(),
                         })
                         .collect();
@@ -893,7 +908,7 @@ impl Searcher {
                 .enumerate()
                 .map(|(idx, e)| PvLine {
                     multipv: (idx + 1) as u32,
-                    score: e.score,
+                    score: apply_root_tb_score(e.score, root_tb_score),
                     pv: e.pv.clone(),
                 })
                 .collect();

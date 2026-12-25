@@ -15,7 +15,7 @@ use crate::tb::format::{
     FNV1A_OFFSET_BASIS, HEADER_LEN,
 };
 use crate::tb::index::{table_layout, MaterialKey};
-use crate::tb::{DtzProbe, TbError, Wdl};
+use crate::tb::{DtzProbe, TbError, Wdl, TB_CURSED_SCORE, TB_THRESHOLD, TB_WIN_SCORE};
 use crate::types::Piece;
 
 /// Maximum decompressed block cache size (~32 MiB = 2,048 * 16 KiB blocks).
@@ -360,7 +360,24 @@ pub struct TablebaseSet {
 pub struct RootTbFilter {
     pub filtered_moves: MoveList,
     pub best_wdl: Wdl,
+    pub best_dtz: Option<u16>,
     pub probes: u64,
+}
+
+impl RootTbFilter {
+    /// Maps the proven root TB WDL/DTZ outcome into the search score space,
+    /// clamped strictly inside `(TB_THRESHOLD, MATE_THRESHOLD)` for wins/losses.
+    pub fn root_score(&self) -> i32 {
+        const MAX_DTZ_PENALTY: i32 = TB_WIN_SCORE - TB_THRESHOLD - 1;
+        let pen = i32::from(self.best_dtz.unwrap_or(0)).min(MAX_DTZ_PENALTY);
+        match self.best_wdl {
+            Wdl::Win => TB_WIN_SCORE - pen,
+            Wdl::Loss => -TB_WIN_SCORE + pen,
+            Wdl::CursedWin => TB_CURSED_SCORE,
+            Wdl::BlessedLoss => -TB_CURSED_SCORE,
+            Wdl::Draw => 0,
+        }
+    }
 }
 
 impl TablebaseSet {
@@ -731,11 +748,12 @@ impl TablebaseSet {
             return Some(RootTbFilter {
                 filtered_moves: filtered,
                 best_wdl,
+                best_dtz: None,
                 probes,
             });
         }
 
-        match best_wdl {
+        let best_dtz = match best_wdl {
             Wdl::Win => {
                 let min_dtz = cands
                     .iter()
@@ -747,6 +765,7 @@ impl TablebaseSet {
                         filtered.push(c.mv);
                     }
                 }
+                Some(min_dtz)
             }
             Wdl::CursedWin => {
                 let has_zero = cands.iter().any(|c| c.tier == Wdl::CursedWin && c.zeroing);
@@ -762,13 +781,28 @@ impl TablebaseSet {
                         filtered.push(c.mv);
                     }
                 }
+                Some(min_dtz)
             }
-            Wdl::Draw | Wdl::BlessedLoss => {
+            Wdl::Draw => {
                 for c in &cands {
-                    if c.tier == best_wdl {
+                    if c.tier == Wdl::Draw {
                         filtered.push(c.mv);
                     }
                 }
+                Some(0)
+            }
+            Wdl::BlessedLoss => {
+                let max_dtz = cands
+                    .iter()
+                    .filter(|c| c.tier == Wdl::BlessedLoss)
+                    .map(|c| c.root_dtz)
+                    .max();
+                for c in &cands {
+                    if c.tier == Wdl::BlessedLoss {
+                        filtered.push(c.mv);
+                    }
+                }
+                max_dtz
             }
             Wdl::Loss => {
                 let max_dtz = cands
@@ -781,8 +815,9 @@ impl TablebaseSet {
                         filtered.push(c.mv);
                     }
                 }
+                Some(max_dtz)
             }
-        }
+        };
 
         if filtered.is_empty() {
             return None;
@@ -790,6 +825,7 @@ impl TablebaseSet {
         Some(RootTbFilter {
             filtered_moves: filtered,
             best_wdl,
+            best_dtz,
             probes,
         })
     }

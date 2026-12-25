@@ -7,9 +7,10 @@ use vanguard::eval::{self, EvalMode};
 use vanguard::tb::format::{compute_header_fnv64, FNV1A_OFFSET_BASIS};
 use vanguard::tb::{
     compress_lz4_block, fnv1a_64, pack_wdl_base5, table_layout, MaterialKey, RandomAccessRead,
-    TableFileHeader, TableKind, TablebaseSet, TbError, TbSource, Wdl, BLOCK_RAW_SIZE,
+    RootTbFilter, TableFileHeader, TableKind, TablebaseSet, TbError, TbSource, Wdl, BLOCK_RAW_SIZE,
     FLAG_LZ4_BLOCKS, HEADER_LEN, TB_FORMAT_VERSION, TB_THRESHOLD, TB_WIN_SCORE,
 };
+use vanguard::movegen::MoveList;
 use vanguard::tt::{Bound, TranspositionTable};
 use vanguard::{
     score_to_mate_moves, Move, Position, SearchLimits, Searcher, UciEngine, MATE_SCORE,
@@ -228,4 +229,124 @@ fn custom_random_access_source_matches_memory_source() {
     assert_eq!(custom_tb.wdl_table_count(), mem_tb.wdl_table_count());
     assert_eq!(custom_tb.probe_wdl(&pos), mem_tb.probe_wdl(&pos));
     assert_eq!(custom_tb.probe_wdl(&pos), Some(Wdl::Win));
+}
+
+#[test]
+fn root_tb_filter_score_reported_on_win_draw_and_real_mate() {
+    let key = MaterialKey::from_name("KQvK").unwrap();
+    let layout = table_layout(key);
+    let n = layout.num_states as usize;
+    // Child states (Black to move) are marked Loss so White's root moves negate to Win.
+    let raw_wdl_child_loss = pack_wdl_base5(&vec![Wdl::Loss; n]);
+    let raw_dtz_35 = vec![35u8; n];
+    let wdl_win_bytes = build_memory_table(key, TableKind::Wdl, &raw_wdl_child_loss);
+    let dtz_35_bytes = build_memory_table(key, TableKind::Dtz, &raw_dtz_35);
+
+    let tb_win_dtz = Arc::new(
+        TablebaseSet::from_memory_buffers(
+            vec![
+                (TableKind::Wdl, wdl_win_bytes.clone()),
+                (TableKind::Dtz, dtz_35_bytes),
+            ],
+            true,
+        )
+        .expect("valid WDL+DTZ TB"),
+    );
+
+    let non_mate_pos = Position::from_fen("8/8/8/4k3/8/5K2/3Q4/8 w - - 0 1").unwrap();
+    let mut searcher = Searcher::new(1);
+    searcher.set_tablebases(Some(Arc::clone(&tb_win_dtz)));
+
+    let mut info_scores = Vec::new();
+    let res = searcher.search_with_callback(
+        &non_mate_pos,
+        &SearchLimits {
+            max_depth: Some(2),
+            ..SearchLimits::default()
+        },
+        |info| info_scores.push(info.score),
+    );
+    let expected_win_score = TB_WIN_SCORE - 36;
+    assert_eq!(res.score, expected_win_score);
+    assert!((TB_THRESHOLD..MATE_THRESHOLD).contains(&res.score));
+    assert_eq!(score_to_mate_moves(res.score), None);
+    assert!(!info_scores.is_empty());
+    assert!(info_scores.iter().all(|&s| s == expected_win_score));
+
+    // MultiPV reports the root TB score across all lines.
+    searcher.set_multi_pv(3);
+    let mpv_res = searcher.search(
+        &non_mate_pos,
+        &SearchLimits {
+            max_depth: Some(2),
+            ..SearchLimits::default()
+        },
+    );
+    assert_eq!(mpv_res.score, expected_win_score);
+    assert!(!mpv_res.pv_lines.is_empty());
+    assert!(mpv_res
+        .pv_lines
+        .iter()
+        .all(|l| l.score == expected_win_score));
+
+    // Real mate takes precedence over TB root score.
+    searcher.set_multi_pv(1);
+    let mate1_pos = Position::from_fen("7k/5Q2/6K1/8/8/8/8/8 w - - 0 1").unwrap();
+    let mate_res = searcher.search(
+        &mate1_pos,
+        &SearchLimits {
+            max_depth: Some(2),
+            ..SearchLimits::default()
+        },
+    );
+    assert_eq!(mate_res.score, MATE_SCORE - 1);
+    assert_eq!(score_to_mate_moves(mate_res.score), Some(1));
+
+    // WDL-only TB reports TB_WIN_SCORE when DTZ is absent.
+    let tb_wdl_only = Arc::new(
+        TablebaseSet::from_memory_buffers(vec![(TableKind::Wdl, wdl_win_bytes)], true)
+            .expect("valid WDL-only TB"),
+    );
+    searcher.set_tablebases(Some(tb_wdl_only));
+    let wdl_only_res = searcher.search(
+        &non_mate_pos,
+        &SearchLimits {
+            max_depth: Some(2),
+            ..SearchLimits::default()
+        },
+    );
+    assert_eq!(wdl_only_res.score, TB_WIN_SCORE);
+
+    // Draw TB overrides heuristic +900 cp evaluation with 0.
+    let raw_wdl_draw = pack_wdl_base5(&vec![Wdl::Draw; n]);
+    let wdl_draw_bytes = build_memory_table(key, TableKind::Wdl, &raw_wdl_draw);
+    let tb_draw = Arc::new(
+        TablebaseSet::from_memory_buffers(vec![(TableKind::Wdl, wdl_draw_bytes)], true)
+            .expect("valid Draw TB"),
+    );
+    searcher.set_tablebases(Some(tb_draw));
+    let draw_res = searcher.search(
+        &non_mate_pos,
+        &SearchLimits {
+            max_depth: Some(2),
+            ..SearchLimits::default()
+        },
+    );
+    assert_eq!(draw_res.score, 0);
+
+    // Extreme DTZ clamps strictly inside (TB_THRESHOLD, MATE_THRESHOLD).
+    let extreme_win = RootTbFilter {
+        filtered_moves: MoveList::new(),
+        best_wdl: Wdl::Win,
+        best_dtz: Some(5000),
+        probes: 1,
+    };
+    assert_eq!(extreme_win.root_score(), TB_THRESHOLD + 1);
+    let extreme_loss = RootTbFilter {
+        filtered_moves: MoveList::new(),
+        best_wdl: Wdl::Loss,
+        best_dtz: Some(5000),
+        probes: 1,
+    };
+    assert_eq!(extreme_loss.root_score(), -(TB_THRESHOLD + 1));
 }
