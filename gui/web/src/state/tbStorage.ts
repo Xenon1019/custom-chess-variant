@@ -118,7 +118,7 @@ export async function collectTablebaseFilesFromHandle(
       continue;
     }
     const lower = entry.name.toLowerCase();
-    if (!lower.endsWith('.vtbw') && !lower.endsWith('.vtbd')) {
+    if (!lower.endsWith('.vtbw') && !lower.endsWith('.vtbd') && !lower.endsWith('.vtbm')) {
       continue;
     }
     const fileHandle = entry as FileSystemFileHandle;

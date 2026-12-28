@@ -11,6 +11,7 @@ use vanguard::tb::{
     TB_FORMAT_VERSION,
 };
 
+use crate::dtm::SolvedDtmTable;
 use crate::retrograde::SolvedTable;
 
 #[derive(Copy, Clone, Debug)]
@@ -26,25 +27,53 @@ pub fn table_file_path(dir: &Path, key: MaterialKey, kind: TableKind) -> PathBuf
 /// Returns true iff both `.vtbw` and `.vtbd` exist in `dir` and pass full header + payload FNV-1a verification.
 pub fn table_files_valid(dir: &Path, key: MaterialKey) -> bool {
     for kind in [TableKind::Wdl, TableKind::Dtz] {
-        let path = table_file_path(dir, key, kind);
-        let Ok(file) = File::open(&path) else {
-            return false;
-        };
-        let Ok(meta) = file.metadata() else {
-            return false;
-        };
-        let src = TbSource::File {
-            file,
-            len: meta.len(),
-        };
-        let Ok(loaded) = LoadedTable::from_source(src, kind, 0, true) else {
-            return false;
-        };
-        if loaded.header.key != key {
+        if !single_file_valid(dir, key, kind) {
             return false;
         }
     }
     true
+}
+
+/// Returns true iff `.vtbm` exists in `dir` and passes full header + payload FNV-1a verification.
+pub fn dtm_file_valid(dir: &Path, key: MaterialKey) -> bool {
+    single_file_valid(dir, key, TableKind::Dtm)
+}
+
+fn single_file_valid(dir: &Path, key: MaterialKey, kind: TableKind) -> bool {
+    let path = table_file_path(dir, key, kind);
+    let Ok(file) = File::open(&path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    let src = TbSource::File {
+        file,
+        len: meta.len(),
+    };
+    let Ok(loaded) = LoadedTable::from_source(src, kind, 0, true) else {
+        return false;
+    };
+    loaded.header.key == key
+}
+
+/// Compresses and atomically writes `.vtbm` for `solved` into `dir`.
+pub fn write_solved_dtm_table(
+    dir: &Path,
+    solved: &SolvedDtmTable,
+    threads: usize,
+) -> io::Result<u64> {
+    fs::create_dir_all(dir)?;
+    let dtm_path = table_file_path(dir, solved.key, TableKind::Dtm);
+    write_single_file(
+        &dtm_path,
+        solved.key,
+        TableKind::Dtm,
+        solved.num_states,
+        &solved.dtm_u8,
+        &solved.dtm_overflow,
+        threads,
+    )
 }
 
 /// Compresses and atomically writes `.vtbw` and `.vtbd` for `solved` into `dir`.

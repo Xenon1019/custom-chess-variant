@@ -558,7 +558,7 @@ export function App({ adapter: injectedAdapter }: AppProps = {}) {
       setTbNeedsReconnect(false);
       setTbVersion((v) => v + 1);
       if (!status.loaded) {
-        setTbError('No valid .vtbw/.vtbd tablebase files found.');
+        setTbError('No valid .vtbw/.vtbd/.vtbm tablebase files found.');
       }
     } catch (err) {
       setTbError(err instanceof Error ? err.message : String(err));

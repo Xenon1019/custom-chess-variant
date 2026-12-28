@@ -2,13 +2,18 @@
   "files": [
     "KNvK.vtbw",
     "KNvK.vtbd",
+    "KNvK.vtbm",
     "KBvK.vtbw",
     "KBvK.vtbd",
+    "KBvK.vtbm",
     "KRvK.vtbw",
     "KRvK.vtbd",
+    "KRvK.vtbm",
     "KQvK.vtbw",
     "KQvK.vtbd",
+    "KQvK.vtbm",
     "KPvK.vtbw",
-    "KPvK.vtbd"
+    "KPvK.vtbd",
+    "KPvK.vtbm"
   ]
 }

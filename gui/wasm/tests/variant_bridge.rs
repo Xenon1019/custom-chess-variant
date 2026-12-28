@@ -406,12 +406,14 @@ fn tablebase_custom_source_probe_and_search_hits() {
     let tb_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../web/public/tb3");
     let wdl = fs::read(tb_dir.join("KQvK.vtbw")).unwrap().into_boxed_slice();
     let dtz = fs::read(tb_dir.join("KQvK.vtbd")).unwrap().into_boxed_slice();
+    let dtm = fs::read(tb_dir.join("KQvK.vtbm")).unwrap().into_boxed_slice();
 
     let tb = Arc::new(
         TablebaseSet::from_sources(
             vec![
                 (TableKind::Wdl, TbSource::Memory(wdl)),
                 (TableKind::Dtz, TbSource::Custom(Box::new(SliceReader(dtz)))),
+                (TableKind::Dtm, TbSource::Custom(Box::new(SliceReader(dtm)))),
             ],
             true,
         )
@@ -423,11 +425,13 @@ fn tablebase_custom_source_probe_and_search_hits() {
     assert_eq!(status.max_men, 3);
     assert_eq!(status.wdl_tables, 1);
     assert_eq!(status.dtz_tables, 1);
+    assert_eq!(status.dtm_tables, 1);
 
     let fen = "8/8/8/4k3/8/5K2/3Q4/8 w - - 0 1";
     let probe = probe_tablebase(tb.as_ref(), fen, &[]).unwrap().unwrap();
     assert_eq!(probe.wdl, "win");
     assert!(probe.dtz.is_some());
+    let dtm_plies = probe.dtm.expect("expected 50m-safe DTM from KQvK.vtbm");
     assert!(!probe.optimal_moves_uci.is_empty());
 
     let mut engine = SearchEngine::new(Some(4));
@@ -448,4 +452,5 @@ fn tablebase_custom_source_probe_and_search_hits() {
         .unwrap();
     assert!(res.best_move_uci.is_some());
     assert!(res.tb_hits > 0, "expected TB hits in WASM SearchEngine");
+    assert_eq!(res.mate_moves, Some((dtm_plies as i32 + 1) / 2));
 }

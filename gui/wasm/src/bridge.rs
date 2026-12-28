@@ -127,6 +127,7 @@ pub struct TbStatusDto {
     pub max_men: u32,
     pub wdl_tables: usize,
     pub dtz_tables: usize,
+    pub dtm_tables: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -134,6 +135,7 @@ pub struct TbStatusDto {
 pub struct TbProbeDto {
     pub wdl: &'static str,
     pub dtz: Option<u16>,
+    pub dtm: Option<u16>,
     pub optimal_moves_uci: Vec<String>,
     pub optimal_moves_san: Vec<String>,
 }
@@ -154,11 +156,13 @@ pub fn tb_status(tb: Option<&TablebaseSet>) -> TbStatusDto {
         Some(set) => {
             let wdl_tables = set.wdl_table_count();
             let dtz_tables = set.dtz_table_count();
+            let dtm_tables = set.dtm_table_count();
             TbStatusDto {
                 loaded: wdl_tables > 0,
                 max_men: set.max_men(),
                 wdl_tables,
                 dtz_tables,
+                dtm_tables,
             }
         }
         None => TbStatusDto {
@@ -166,6 +170,7 @@ pub fn tb_status(tb: Option<&TablebaseSet>) -> TbStatusDto {
             max_men: 0,
             wdl_tables: 0,
             dtz_tables: 0,
+            dtm_tables: 0,
         },
     }
 }
@@ -188,7 +193,7 @@ pub fn probe_tablebase(
     };
     let dtz = tb.probe_dtz(&pos).map(|p| p.dtz);
     let legal = pos.legal_moves();
-    let (optimal_moves_uci, optimal_moves_san) =
+    let (dtm, optimal_moves_uci, optimal_moves_san) =
         if let Some(filter) = tb.filter_root_moves(&mut pos, &legal, true) {
             let mut uci = Vec::with_capacity(filter.filtered_moves.len());
             let mut san = Vec::with_capacity(filter.filtered_moves.len());
@@ -196,13 +201,14 @@ pub fn probe_tablebase(
                 uci.push(mv.to_uci());
                 san.push(format_san_with_legal(&pos, mv, &legal).unwrap_or_else(|_| mv.to_uci()));
             }
-            (uci, san)
+            (filter.best_dtm, uci, san)
         } else {
-            (Vec::new(), Vec::new())
+            (None, Vec::new(), Vec::new())
         };
     Ok(Some(TbProbeDto {
         wdl: wdl_str(wdl),
         dtz,
+        dtm,
         optimal_moves_uci,
         optimal_moves_san,
     }))

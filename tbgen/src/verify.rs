@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use std::thread;
 
 use vanguard::movegen::{self, MoveList};
-use vanguard::tb::{decode_state, table_layout, MaterialKey, TablebaseSet, Wdl};
+use vanguard::tb::{decode_state, table_layout, DtmProbe, MaterialKey, TablebaseSet, Wdl};
 use vanguard::types::Piece;
 
 #[derive(Clone, Debug)]
@@ -183,6 +183,171 @@ pub fn verify_table_bellman(
                     if got_wdl != exp_wdl || got_dtz != exp_dtz {
                         *err_ref.lock().unwrap() = Some(format!(
                             "Bellman mismatch in {key} idx={idx} fen='{}': got ({got_wdl:?}, dtz={got_dtz}), expected ({exp_wdl:?}, dtz={exp_dtz})",
+                            pos.to_fen()
+                        ));
+                        break;
+                    }
+                }
+
+                checked_ref.fetch_add(local_checked, Ordering::Relaxed);
+            });
+        }
+    });
+
+    if let Some(err) = first_err.into_inner().unwrap() {
+        return Err(err);
+    }
+
+    Ok(VerifySummary {
+        key,
+        checked_valid_states: checked.load(Ordering::Relaxed),
+        exhaustive,
+    })
+}
+
+/// Independently verifies a generated `.vtbm` DTM table against Vanguard's exact forward Bellman equations.
+pub fn verify_dtm_table_bellman(
+    key: MaterialKey,
+    tb: &TablebaseSet,
+    sample_limit: Option<u64>,
+    threads: usize,
+) -> Result<VerifySummary, String> {
+    let layout = table_layout(key);
+    let num_states = layout.num_states;
+    let threads = threads.max(1);
+
+    let (stride, exhaustive) = match sample_limit {
+        None => (1u64, true),
+        Some(n) if n == 0 || n >= num_states => (1u64, true),
+        Some(n) => {
+            let mut s = (num_states / n).max(1);
+            if s.is_multiple_of(2) {
+                s += 1;
+            }
+            (s, false)
+        }
+    };
+
+    let total_steps = num_states.div_ceil(stride);
+    let steps_per_thread = total_steps.div_ceil(threads as u64).max(1);
+    let checked = AtomicU64::new(0);
+    let first_err: Mutex<Option<String>> = Mutex::new(None);
+
+    thread::scope(|scope| {
+        for tid in 0..threads {
+            let step_lo = tid as u64 * steps_per_thread;
+            if step_lo >= total_steps {
+                break;
+            }
+            let step_hi = (step_lo + steps_per_thread).min(total_steps);
+            let layout_ref = &layout;
+            let checked_ref = &checked;
+            let err_ref = &first_err;
+
+            scope.spawn(move || {
+                let mut legal = MoveList::new();
+                let mut local_checked = 0u64;
+
+                for step in step_lo..step_hi {
+                    if err_ref.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let idx = step * stride;
+                    if idx >= num_states {
+                        break;
+                    }
+                    let dec = decode_state(layout_ref, idx);
+                    let Some(mut pos) = dec.to_position() else {
+                        continue;
+                    };
+
+                    local_checked += 1;
+                    let Some(got) = tb.probe_dtm_raw(key, idx) else {
+                        *err_ref.lock().unwrap() =
+                            Some(format!("{key} idx={idx}: missing DTM entry"));
+                        break;
+                    };
+
+                    legal.clear();
+                    movegen::generate_legal_moves(&mut pos, &mut legal);
+
+                    let expected = if legal.is_empty() {
+                        DtmProbe {
+                            wdl: Wdl::Loss,
+                            dtm: 0,
+                        }
+                    } else if pos.is_insufficient_material() {
+                        DtmProbe {
+                            wdl: Wdl::Draw,
+                            dtm: 0,
+                        }
+                    } else {
+                        let mut min_win = u16::MAX;
+                        let mut has_draw = false;
+                        let mut max_loss = 0u16;
+
+                        for &mv in legal.as_slice() {
+                            let undo = pos.make_move(mv);
+                            let child = if !pos.has_legal_moves() {
+                                DtmProbe {
+                                    wdl: Wdl::Loss,
+                                    dtm: 0,
+                                }
+                            } else if pos.is_insufficient_material() {
+                                DtmProbe {
+                                    wdl: Wdl::Draw,
+                                    dtm: 0,
+                                }
+                            } else {
+                                match tb.probe_dtm(&pos) {
+                                    Some(p) => p,
+                                    None => {
+                                        let fen = pos.to_fen();
+                                        pos.unmake_move(mv, undo);
+                                        *err_ref.lock().unwrap() = Some(format!(
+                                            "{key} idx={idx}: missing child DTM probe for {fen}"
+                                        ));
+                                        return;
+                                    }
+                                }
+                            };
+                            pos.unmake_move(mv, undo);
+
+                            match child.wdl {
+                                Wdl::Loss => {
+                                    min_win = min_win.min(child.dtm.saturating_add(1));
+                                }
+                                Wdl::Draw => {
+                                    has_draw = true;
+                                }
+                                Wdl::Win => {
+                                    max_loss = max_loss.max(child.dtm.saturating_add(1));
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+
+                        if min_win < u16::MAX {
+                            DtmProbe {
+                                wdl: Wdl::Win,
+                                dtm: min_win,
+                            }
+                        } else if has_draw {
+                            DtmProbe {
+                                wdl: Wdl::Draw,
+                                dtm: 0,
+                            }
+                        } else {
+                            DtmProbe {
+                                wdl: Wdl::Loss,
+                                dtm: max_loss,
+                            }
+                        }
+                    };
+
+                    if got != expected {
+                        *err_ref.lock().unwrap() = Some(format!(
+                            "DTM Bellman mismatch in {key} idx={idx} fen='{}': got {got:?}, expected {expected:?}",
                             pos.to_fen()
                         ));
                         break;

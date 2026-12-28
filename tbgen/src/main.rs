@@ -4,12 +4,15 @@ use std::process;
 use std::thread;
 use std::time::Instant;
 
-use tbgen::compress::{table_file_path, table_files_valid, write_solved_table};
+use tbgen::compress::{
+    dtm_file_valid, table_file_path, table_files_valid, write_solved_dtm_table, write_solved_table,
+};
 use tbgen::dag::{all_tables_up_to, direct_dependencies, topological_closure};
+use tbgen::dtm::solve_dtm_table;
 use tbgen::retrograde::solve_table;
-use tbgen::verify::verify_table_bellman;
+use tbgen::verify::{verify_dtm_table_bellman, verify_table_bellman};
 use vanguard::board::Position;
-use vanguard::tb::{MaterialKey, TableKind, TablebaseSet};
+use vanguard::tb::{MaterialKey, TableKind, TablebaseSet, Wdl};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum VerifyMode {
@@ -31,8 +34,9 @@ fn usage() {
          \n\
          USAGE:\n\
            tbgen generate --out <DIR> [--max-men 3|4|5] [--tables CSV] [--threads N]\n\
+                          [--dtm | --kind wdl-dtz|dtm|all]\n\
                           [--verify auto|full|sample|none] [--sample-size 250000] [--force]\n\
-           tbgen verify   --dir <DIR> [--tables CSV] [--threads N] [--sample N]\n\
+           tbgen verify   --dir <DIR> [--dtm] [--tables CSV] [--threads N] [--sample N]\n\
            tbgen probe    --dir <DIR> --fen \"<FEN>\"\n\
            tbgen stats    --dir <DIR>"
     );
@@ -63,6 +67,8 @@ fn cmd_generate(args: &[String]) -> Result<(), String> {
     let mut verify_mode = VerifyMode::Auto;
     let mut sample_size: u64 = 250_000;
     let mut force = false;
+    let mut build_wdl_dtz = true;
+    let mut build_dtm = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -70,6 +76,32 @@ fn cmd_generate(args: &[String]) -> Result<(), String> {
             "--out" => {
                 i += 1;
                 out_dir = Some(PathBuf::from(args.get(i).ok_or("--out requires path")?));
+            }
+            "--dtm" => {
+                build_wdl_dtz = false;
+                build_dtm = true;
+            }
+            "--kind" => {
+                i += 1;
+                match args
+                    .get(i)
+                    .ok_or("--kind requires wdl-dtz|dtm|all")?
+                    .as_str()
+                {
+                    "wdl-dtz" => {
+                        build_wdl_dtz = true;
+                        build_dtm = false;
+                    }
+                    "dtm" => {
+                        build_wdl_dtz = false;
+                        build_dtm = true;
+                    }
+                    "all" => {
+                        build_wdl_dtz = true;
+                        build_dtm = true;
+                    }
+                    other => return Err(format!("invalid --kind value: '{other}'")),
+                }
             }
             "--max-men" => {
                 i += 1;
@@ -142,32 +174,7 @@ fn cmd_generate(args: &[String]) -> Result<(), String> {
     );
 
     for (idx, &key) in plan.iter().enumerate() {
-        if !force && table_files_valid(&out_dir, key) {
-            println!(
-                "[{:>3}/{}] {:<8} skipped (valid on disk)",
-                idx + 1,
-                plan.len(),
-                key.canonical_name()
-            );
-            continue;
-        }
-
-        // Load only direct dependencies (plus self-siblings already on disk) for minimal RAM footprint.
         let deps = direct_dependencies(key);
-        let child_tb = load_subset(&out_dir, &deps, false)?;
-
-        let t0 = Instant::now();
-        let solved = solve_table(key, &child_tb, threads);
-        let solve_s = t0.elapsed().as_secs_f64();
-        drop(child_tb);
-
-        let t1 = Instant::now();
-        let written =
-            write_solved_table(&out_dir, &solved, threads).map_err(|e| e.to_string())?;
-        let write_s = t1.elapsed().as_secs_f64();
-        let st = solved.stats;
-        drop(solved);
-
         let sample_opt = match verify_mode {
             VerifyMode::None => None,
             VerifyMode::Full => Some(None),
@@ -181,40 +188,123 @@ fn cmd_generate(args: &[String]) -> Result<(), String> {
             }
         };
 
-        let verify_msg = if let Some(limit) = sample_opt {
-            let tv = Instant::now();
-            let mut verify_keys = deps;
-            verify_keys.push(key);
-            let verify_tb = load_subset(&out_dir, &verify_keys, true)?;
-            let summary = verify_table_bellman(key, &verify_tb, limit, threads)?;
-            format!(
-                "verify={} ({} states, {:.2}s)",
-                if summary.exhaustive { "FULL" } else { "SAMPLE" },
-                summary.checked_valid_states,
-                tv.elapsed().as_secs_f64()
-            )
-        } else {
-            "verify=SKIP".to_string()
-        };
+        if build_wdl_dtz {
+            if !force && table_files_valid(&out_dir, key) {
+                println!(
+                    "[{:>3}/{}] {:<8} skipped (WDL/DTZ valid on disk)",
+                    idx + 1,
+                    plan.len(),
+                    key.canonical_name()
+                );
+            } else {
+                // Load only direct dependencies (plus self-siblings already on disk) for minimal RAM footprint.
+                let child_tb = load_subset(&out_dir, &deps, false)?;
 
-        println!(
-            "[{:>3}/{}] {:<8} valid={:<9} W={:<8} CW={:<5} D={:<8} BL={:<5} L={:<8} maxDTZ={:<3} wdl={:.1}KB dtz={:.1}KB solve={:.2}s io={:.2}s {}",
-            idx + 1,
-            plan.len(),
-            key.canonical_name(),
-            st.valid_states,
-            st.wins,
-            st.cursed_wins,
-            st.draws,
-            st.blessed_losses,
-            st.losses,
-            st.max_dtz,
-            written.wdl_bytes as f64 / 1024.0,
-            written.dtz_bytes as f64 / 1024.0,
-            solve_s,
-            write_s,
-            verify_msg
-        );
+                let t0 = Instant::now();
+                let solved = solve_table(key, &child_tb, threads);
+                let solve_s = t0.elapsed().as_secs_f64();
+                drop(child_tb);
+
+                let t1 = Instant::now();
+                let written =
+                    write_solved_table(&out_dir, &solved, threads).map_err(|e| e.to_string())?;
+                let write_s = t1.elapsed().as_secs_f64();
+                let st = solved.stats;
+                drop(solved);
+
+                let verify_msg = if let Some(limit) = sample_opt {
+                    let tv = Instant::now();
+                    let mut verify_keys = deps.clone();
+                    verify_keys.push(key);
+                    let verify_tb = load_subset(&out_dir, &verify_keys, true)?;
+                    let summary = verify_table_bellman(key, &verify_tb, limit, threads)?;
+                    format!(
+                        "verify={} ({} states, {:.2}s)",
+                        if summary.exhaustive { "FULL" } else { "SAMPLE" },
+                        summary.checked_valid_states,
+                        tv.elapsed().as_secs_f64()
+                    )
+                } else {
+                    "verify=SKIP".to_string()
+                };
+
+                println!(
+                    "[{:>3}/{}] {:<8} valid={:<9} W={:<8} CW={:<5} D={:<8} BL={:<5} L={:<8} maxDTZ={:<3} wdl={:.1}KB dtz={:.1}KB solve={:.2}s io={:.2}s {}",
+                    idx + 1,
+                    plan.len(),
+                    key.canonical_name(),
+                    st.valid_states,
+                    st.wins,
+                    st.cursed_wins,
+                    st.draws,
+                    st.blessed_losses,
+                    st.losses,
+                    st.max_dtz,
+                    written.wdl_bytes as f64 / 1024.0,
+                    written.dtz_bytes as f64 / 1024.0,
+                    solve_s,
+                    write_s,
+                    verify_msg
+                );
+            }
+        }
+
+        if build_dtm {
+            if !force && dtm_file_valid(&out_dir, key) {
+                println!(
+                    "[{:>3}/{}] {:<8} skipped (DTM valid on disk)",
+                    idx + 1,
+                    plan.len(),
+                    key.canonical_name()
+                );
+            } else {
+                let child_tb = load_dtm_subset(&out_dir, &deps)?;
+
+                let t0 = Instant::now();
+                let solved = solve_dtm_table(key, &child_tb, threads);
+                let solve_s = t0.elapsed().as_secs_f64();
+                drop(child_tb);
+
+                let t1 = Instant::now();
+                let dtm_bytes = write_solved_dtm_table(&out_dir, &solved, threads)
+                    .map_err(|e| e.to_string())?;
+                let write_s = t1.elapsed().as_secs_f64();
+                let st = solved.stats;
+                drop(solved);
+
+                let verify_msg = if let Some(limit) = sample_opt {
+                    let tv = Instant::now();
+                    let mut verify_keys = deps;
+                    verify_keys.push(key);
+                    let verify_tb = load_dtm_subset(&out_dir, &verify_keys)?;
+                    let summary = verify_dtm_table_bellman(key, &verify_tb, limit, threads)?;
+                    format!(
+                        "verify={} ({} states, {:.2}s)",
+                        if summary.exhaustive { "FULL" } else { "SAMPLE" },
+                        summary.checked_valid_states,
+                        tv.elapsed().as_secs_f64()
+                    )
+                } else {
+                    "verify=SKIP".to_string()
+                };
+
+                println!(
+                    "[{:>3}/{}] {:<8} DTM valid={:<9} W={:<8} D={:<8} L={:<8} maxDTM={:<3} dtm={:.1}KB solve={:.2}s io={:.2}s {}",
+                    idx + 1,
+                    plan.len(),
+                    key.canonical_name(),
+                    st.valid_states,
+                    st.wins,
+                    st.draws,
+                    st.losses,
+                    st.max_dtm,
+                    dtm_bytes as f64 / 1024.0,
+                    solve_s,
+                    write_s,
+                    verify_msg
+                );
+            }
+        }
     }
 
     println!(
@@ -242,11 +332,23 @@ fn load_subset(dir: &Path, keys: &[MaterialKey], include_dtz: bool) -> Result<Ta
     TablebaseSet::from_memory_buffers(buffers, false).map_err(|e| e.to_string())
 }
 
+fn load_dtm_subset(dir: &Path, keys: &[MaterialKey]) -> Result<TablebaseSet, String> {
+    let mut buffers = Vec::new();
+    for &key in keys {
+        let dtm_path = table_file_path(dir, key, TableKind::Dtm);
+        let bytes = std::fs::read(&dtm_path)
+            .map_err(|e| format!("failed to read {}: {e}", dtm_path.display()))?;
+        buffers.push((TableKind::Dtm, bytes.into_boxed_slice()));
+    }
+    TablebaseSet::from_memory_buffers(buffers, false).map_err(|e| e.to_string())
+}
+
 fn cmd_verify(args: &[String]) -> Result<(), String> {
     let mut dir: Option<PathBuf> = None;
     let mut explicit_tables: Option<Vec<MaterialKey>> = None;
     let mut threads = default_threads();
     let mut sample: Option<u64> = None;
+    let mut verify_dtm = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -254,6 +356,9 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
             "--dir" => {
                 i += 1;
                 dir = Some(PathBuf::from(args.get(i).ok_or("--dir requires path")?));
+            }
+            "--dtm" => {
+                verify_dtm = true;
             }
             "--tables" => {
                 i += 1;
@@ -287,6 +392,31 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     let dir = dir.ok_or("missing required --dir <DIR>")?;
     let tb = TablebaseSet::open_paths(dir.to_str().ok_or("invalid UTF-8 path")?)
         .map_err(|e| e.to_string())?;
+
+    if verify_dtm {
+        let targets: Vec<MaterialKey> = match explicit_tables {
+            Some(t) => t,
+            None => all_tables_up_to(5)
+                .into_iter()
+                .filter(|k| tb.has_dtm(*k))
+                .collect(),
+        };
+        for key in targets {
+            if !dtm_file_valid(&dir, key) {
+                return Err(format!("DTM checksum validation failed for {key}"));
+            }
+            let t0 = Instant::now();
+            let summary = verify_dtm_table_bellman(key, &tb, sample, threads)?;
+            println!(
+                "OK {:<8} DTM {} checked={} ({:.2}s)",
+                key.canonical_name(),
+                if summary.exhaustive { "FULL" } else { "SAMPLE" },
+                summary.checked_valid_states,
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        return Ok(());
+    }
 
     let targets: Vec<MaterialKey> = match explicit_tables {
         Some(t) => t,
@@ -340,10 +470,18 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     let probe = tb.probe_dtz(&pos);
+    let dtm_probe = tb.probe_dtm(&pos);
     println!("FEN: {}", pos.to_fen());
     match probe {
         Some(p) => println!("TB:  WDL={:?} DTZ50={} plies", p.wdl, p.dtz),
         None => println!("TB:  not found (max_men={})", tb.max_men()),
+    }
+    if let Some(d) = dtm_probe {
+        match d.wdl {
+            Wdl::Win => println!("DTM: Win in {} plies (mate +{})", d.dtm, d.dtm.div_ceil(2)),
+            Wdl::Loss => println!("DTM: Loss in {} plies (mate -{})", d.dtm, d.dtm.div_ceil(2)),
+            _ => println!("DTM: Draw"),
+        }
     }
     let legal = pos.legal_moves();
     if let Some(filter) = tb.filter_root_moves(&mut pos, &legal, true) {
@@ -353,8 +491,12 @@ fn cmd_probe(args: &[String]) -> Result<(), String> {
             .iter()
             .map(|m| m.to_uci())
             .collect();
+        let dtm_tag = match filter.best_dtm {
+            Some(d) => format!(", best_dtm={d}"),
+            None => String::new(),
+        };
         println!(
-            "Root optimal ({:?}, {} probes): {}",
+            "Root optimal ({:?}{dtm_tag}, {} probes): {}",
             filter.best_wdl,
             filter.probes,
             moves.join(" ")
@@ -378,14 +520,17 @@ fn cmd_stats(args: &[String]) -> Result<(), String> {
     }
     let dir = dir.ok_or("missing --dir")?;
     let mut counts = [0usize; 6];
+    let mut dtm_counts = [0usize; 6];
     let mut wdl_bytes = [0u64; 6];
     let mut dtz_bytes = [0u64; 6];
+    let mut dtm_bytes = [0u64; 6];
 
     for key in all_tables_up_to(5) {
         let wp = table_file_path(&dir, key, TableKind::Wdl);
         let dp = table_file_path(&dir, key, TableKind::Dtz);
+        let mp = table_file_path(&dir, key, TableKind::Dtm);
+        let m = key.men() as usize;
         if wp.is_file() || dp.is_file() {
-            let m = key.men() as usize;
             counts[m] += 1;
             if let Ok(md) = std::fs::metadata(&wp) {
                 wdl_bytes[m] += md.len();
@@ -394,31 +539,59 @@ fn cmd_stats(args: &[String]) -> Result<(), String> {
                 dtz_bytes[m] += md.len();
             }
         }
+        if mp.is_file() {
+            dtm_counts[m] += 1;
+            if let Ok(md) = std::fs::metadata(&mp) {
+                dtm_bytes[m] += md.len();
+            }
+        }
     }
 
     let mut total_tables = 0usize;
+    let mut total_dtm_tables = 0usize;
     let mut total_wdl = 0u64;
     let mut total_dtz = 0u64;
+    let mut total_dtm = 0u64;
     for m in 3..=5 {
-        if counts[m] > 0 {
+        if counts[m] > 0 || dtm_counts[m] > 0 {
+            let dtm_part = if dtm_counts[m] > 0 {
+                format!(
+                    " | DTM ({:>2}): {:>8.2} MB",
+                    dtm_counts[m],
+                    dtm_bytes[m] as f64 / (1024.0 * 1024.0)
+                )
+            } else {
+                String::new()
+            };
             println!(
-                "{m}-men: {:>3} tables | WDL: {:>8.2} MB | DTZ: {:>8.2} MB | Total: {:>8.2} MB",
+                "{m}-men: {:>3} tables | WDL: {:>8.2} MB | DTZ: {:>8.2} MB{dtm_part} | Total: {:>8.2} MB",
                 counts[m],
                 wdl_bytes[m] as f64 / (1024.0 * 1024.0),
                 dtz_bytes[m] as f64 / (1024.0 * 1024.0),
-                (wdl_bytes[m] + dtz_bytes[m]) as f64 / (1024.0 * 1024.0),
+                (wdl_bytes[m] + dtz_bytes[m] + dtm_bytes[m]) as f64 / (1024.0 * 1024.0),
             );
             total_tables += counts[m];
+            total_dtm_tables += dtm_counts[m];
             total_wdl += wdl_bytes[m];
             total_dtz += dtz_bytes[m];
+            total_dtm += dtm_bytes[m];
         }
     }
+    let dtm_total_part = if total_dtm_tables > 0 {
+        format!(
+            " | DTM ({:>2}): {:>8.2} MB",
+            total_dtm_tables,
+            total_dtm as f64 / (1024.0 * 1024.0)
+        )
+    } else {
+        String::new()
+    };
     println!(
-        "TOTAL: {:>3} tables | WDL: {:>8.2} MB | DTZ: {:>8.2} MB | Total: {:>8.2} MB",
+        "TOTAL: {:>3} tables | WDL: {:>8.2} MB | DTZ: {:>8.2} MB{dtm_total_part} | Total: {:>8.2} MB",
         total_tables,
         total_wdl as f64 / (1024.0 * 1024.0),
         total_dtz as f64 / (1024.0 * 1024.0),
-        (total_wdl + total_dtz) as f64 / (1024.0 * 1024.0),
+        (total_wdl + total_dtz + total_dtm) as f64 / (1024.0 * 1024.0),
     );
     Ok(())
 }

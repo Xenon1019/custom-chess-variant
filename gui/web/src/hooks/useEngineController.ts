@@ -323,6 +323,35 @@ export function useEngineController({
     timeControl.incMs,
   ]);
 
+  // Instant tablebase WDL/DTZ/DTM probe for Analysis Mode (runs BEFORE startSearch sets adapter.pending).
+  useEffect(() => {
+    if (!ready || !adapter?.probeTablebase || mode !== 'analysis' || !snapshot) {
+      setTbProbe(null);
+      return;
+    }
+    if (snapshot.status.kind !== 'ongoing') {
+      setTbProbe(null);
+      return;
+    }
+    let active = true;
+    const reqMoves = visibleMovesKey ? visibleMovesKey.split(' ') : [];
+    adapter
+      .probeTablebase(startFen, reqMoves)
+      .then((res) => {
+        if (active) {
+          setTbProbe(res);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setTbProbe(null);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [ready, adapter, mode, startFen, visibleMovesKey, snapshot, tbVersion]);
+
   // Analysis Mode continuous search orchestration.
   useEffect(() => {
     if (!ready || !adapter || !startFen || !snapshot) {
@@ -352,6 +381,7 @@ export function useEngineController({
     const sign = sideToMove === 'w' ? 1 : -1;
     const requestedMultiPv = clampAnalysisMultiPv(analysisMultiPv);
 
+    pvLinesByRankRef.current.clear();
     setEngineThinking(true);
     setSearchError(null);
 
@@ -497,6 +527,7 @@ export function useEngineController({
     analysisRunning,
     analysisMultiPv,
     engineConfig.evalMode,
+    tbVersion,
   ]);
 
   const analysisArrows = useMemo<AnalysisArrow[]>(() => {
@@ -699,36 +730,6 @@ export function useEngineController({
     timeControl.baseMs,
     timeControl.incMs,
   ]);
-
-  // Instant tablebase WDL/DTZ probe for Analysis Mode when viewing an ongoing position.
-  const viewMovesKey = useMemo(() => moves.slice(0, viewPly).join(' '), [moves, viewPly]);
-  useEffect(() => {
-    if (!ready || !adapter?.probeTablebase || mode !== 'analysis' || !snapshot) {
-      setTbProbe(null);
-      return;
-    }
-    if (snapshot.status.kind !== 'ongoing') {
-      setTbProbe(null);
-      return;
-    }
-    let active = true;
-    const reqMoves = viewMovesKey ? viewMovesKey.split(' ') : [];
-    adapter
-      .probeTablebase(startFen, reqMoves)
-      .then((res) => {
-        if (active) {
-          setTbProbe(res);
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setTbProbe(null);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [ready, adapter, mode, startFen, viewMovesKey, snapshot, tbVersion]);
 
   return {
     engineThinking,

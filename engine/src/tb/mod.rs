@@ -10,7 +10,8 @@ pub use codec::{
 };
 pub use format::{
     fnv1a_64, TableFileHeader, TableKind, BLOCK_RAW_SIZE, FLAG_HAS_DTZ_OVERFLOW, FLAG_HAS_PAWNS,
-    FLAG_LZ4_BLOCKS, FLAG_SYMMETRIC_STM_FOLDED, HEADER_LEN, MAGIC_DTZ, MAGIC_WDL, TB_FORMAT_VERSION,
+    FLAG_LZ4_BLOCKS, FLAG_SYMMETRIC_STM_FOLDED, HEADER_LEN, MAGIC_DTM, MAGIC_DTZ, MAGIC_WDL,
+    TB_FORMAT_VERSION,
 };
 pub use index::{
     decode_state, encode_position, table_layout, DecodedState, MaterialKey, TableLayout,
@@ -23,6 +24,11 @@ pub const TB_WIN_SCORE: i32 = 27_000;
 pub const TB_THRESHOLD: i32 = 26_000;
 /// Small centipawn nudge for cursed wins / blessed losses when the 50-move rule is active.
 pub const TB_CURSED_SCORE: i32 = 5;
+
+/// `.vtbm` raw byte encoding for drawn positions.
+pub const DTM_DRAW_U8: u8 = 0;
+/// `.vtbm` raw byte sentinel indicating lookup in the sorted overflow trailer (`dtm >= 254`).
+pub const DTM_OVERFLOW_U8: u8 = 255;
 
 /// 5-state 50-move-aware Win/Draw/Loss outcome from the side-to-move's perspective.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -102,6 +108,22 @@ impl Wdl {
 pub struct DtzProbe {
     pub wdl: Wdl,
     pub dtz: u16,
+}
+
+/// Pure Distance-to-Mate probe result (`wdl` is `Win`, `Draw`, or `Loss`; `dtm` is plies to checkmate/stalemate-loss).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct DtmProbe {
+    pub wdl: Wdl,
+    pub dtm: u16,
+}
+
+impl DtmProbe {
+    /// Constructs a decisive `DtmProbe` from its exact ply count (odd = Win, even = Loss).
+    #[inline]
+    pub const fn from_decisive_dtm(dtm: u16) -> Self {
+        let wdl = if dtm & 1 == 1 { Wdl::Win } else { Wdl::Loss };
+        Self { wdl, dtm }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -388,9 +388,12 @@ export function GameSettingsPanel({
               {tbLoading
                 ? 'Loading...'
                 : tbStatus?.loaded
-                  ? tbSourceLabel
-                    ? `${tbSourceLabel}: ${tbStatus.maxMen}-men (${tbStatus.wdlTables})`
-                    : `Built-in ${tbStatus.maxMen}-men (${tbStatus.wdlTables})`
+                  ? (() => {
+                      const dtmPart = tbStatus.dtmTables > 0 ? `, ${tbStatus.dtmTables} DTM` : '';
+                      return tbSourceLabel
+                        ? `${tbSourceLabel}: ${tbStatus.maxMen}-men (${tbStatus.wdlTables}${dtmPart})`
+                        : `Built-in ${tbStatus.maxMen}-men (${tbStatus.wdlTables}${dtmPart})`;
+                    })()
                   : 'None'}
             </span>
           </div>

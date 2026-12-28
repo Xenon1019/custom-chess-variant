@@ -275,6 +275,7 @@ describe('AnalysisPanel fixed-layout stability', () => {
         tbProbe={{
           wdl: 'win',
           dtz: 14,
+          dtm: null,
           optimalMovesUci: ['d2d4'],
           optimalMovesSan: ['Qd4'],
         }}
@@ -289,5 +290,54 @@ describe('AnalysisPanel fixed-layout stability', () => {
     expect(screen.getAllByText('+TB').length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText('TB Win · DTZ 14')).toBeInTheDocument();
     expect(screen.getByText('tb 1.2k')).toBeInTheDocument();
+  });
+
+  it('renders exact mate distance in tbProbe badge when DTM is available', () => {
+    render(
+      <AnalysisPanel
+        running={true}
+        evalMode="nnue"
+        notation="uci"
+        multiPv={1}
+        whiteScoreCp={28957}
+        whiteMateMoves={22}
+        pvLines={[
+          {
+            rank: 1,
+            scoreCp: 28957,
+            mateMoves: 22,
+            depth: 10,
+            pvUci: ['b2c3'],
+            pvSan: ['Kc3'],
+          },
+        ]}
+        stats={{
+          depth: 10,
+          seldepth: 22,
+          nodes: 2740647,
+          nps: 5843597,
+          timeMs: 469,
+          hashfull: 179,
+          tbHits: 14519,
+        }}
+        tbProbe={{
+          wdl: 'win',
+          dtz: 35,
+          dtm: 43,
+          optimalMovesUci: ['b2c3'],
+          optimalMovesSan: ['Kc3'],
+        }}
+        terminalStatus={{ kind: 'ongoing' }}
+        error={null}
+        onToggleRunning={vi.fn()}
+        onChangeEvalMode={vi.fn()}
+        onChangeMultiPv={vi.fn()}
+      />,
+    );
+
+    expect(screen.getAllByText('+M22').length).toBeGreaterThanOrEqual(2);
+    const badge = screen.getByText('TB Win · M22 · DTZ 35');
+    expect(badge).toBeInTheDocument();
+    expect(badge).toHaveClass('whitespace-nowrap');
   });
 });

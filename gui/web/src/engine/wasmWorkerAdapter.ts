@@ -29,17 +29,20 @@ const EMPTY_TB_STATUS: TbStatus = {
   maxMen: 0,
   wdlTables: 0,
   dtzTables: 0,
+  dtmTables: 0,
 };
 
 function summarizeMemoryTables(files: TbMemoryFile[]): TbStatus {
   let wdlTables = 0;
   let dtzTables = 0;
+  let dtmTables = 0;
   let maxMen = 0;
   for (const f of files) {
     const lower = f.name.toLowerCase();
     const isWdl = lower.endsWith('.vtbw');
     const isDtz = lower.endsWith('.vtbd');
-    if (!isWdl && !isDtz) {
+    const isDtm = lower.endsWith('.vtbm');
+    if (!isWdl && !isDtz && !isDtm) {
       continue;
     }
     const stem = f.name.slice(0, -5);
@@ -55,8 +58,10 @@ function summarizeMemoryTables(files: TbMemoryFile[]): TbStatus {
       if (men > maxMen) {
         maxMen = men;
       }
-    } else {
+    } else if (isDtz) {
       dtzTables += 1;
+    } else {
+      dtmTables += 1;
     }
   }
   return {
@@ -64,6 +69,7 @@ function summarizeMemoryTables(files: TbMemoryFile[]): TbStatus {
     maxMen,
     wdlTables,
     dtzTables,
+    dtmTables,
   };
 }
 
@@ -205,12 +211,10 @@ export class WasmWorkerAdapter implements EngineAdapter {
     }
     const filtered = files.filter((f) => {
       const lower = f.name.toLowerCase();
-      return lower.endsWith('.vtbw') || lower.endsWith('.vtbd');
+      return lower.endsWith('.vtbw') || lower.endsWith('.vtbd') || lower.endsWith('.vtbm');
     });
     this.userTbFiles = filtered.length > 0 ? filtered : null;
-    if (this.pending) {
-      this.cancelSearch();
-    }
+    this.cancelPending(false);
     const status = await this.sendLoadTablebases();
     this.tbStatus = status;
     return status;
@@ -221,9 +225,7 @@ export class WasmWorkerAdapter implements EngineAdapter {
       return { ...EMPTY_TB_STATUS };
     }
     this.userTbFiles = null;
-    if (this.pending) {
-      this.cancelSearch();
-    }
+    this.cancelPending(false);
     const status = await this.sendLoadTablebases();
     this.tbStatus = status;
     return status;
@@ -286,6 +288,10 @@ export class WasmWorkerAdapter implements EngineAdapter {
   }
 
   cancelSearch(): void {
+    this.cancelPending(true);
+  }
+
+  private cancelPending(respawn: boolean): void {
     const current = this.pending;
     if (!current) {
       return;
@@ -295,7 +301,7 @@ export class WasmWorkerAdapter implements EngineAdapter {
     this.terminateWorker();
     current.resolve(null);
 
-    if (!this.disposed) {
+    if (respawn && !this.disposed) {
       this.ensureWorker();
     }
   }
@@ -330,7 +336,7 @@ export class WasmWorkerAdapter implements EngineAdapter {
 
   private sendLoadTablebases(): Promise<TbStatus> {
     const requestId = this.nextRequestId++;
-    const worker = this.ensureWorker();
+    const worker = this.ensureWorker(true);
     return new Promise<TbStatus>((resolve, reject) => {
       this.pendingControl.set(requestId, {
         kind: 'tbStatus',
@@ -363,7 +369,7 @@ export class WasmWorkerAdapter implements EngineAdapter {
     }
   }
 
-  private ensureWorker(): Worker {
+  private ensureWorker(skipAutoLoad = false): Worker {
     if (this.worker) {
       return this.worker;
     }
@@ -423,7 +429,10 @@ export class WasmWorkerAdapter implements EngineAdapter {
     this.worker = worker;
 
     // Re-sync active tablebases immediately whenever a fresh Worker spawns (initial or after cancelSearch).
-    if (this.builtinTb3.length > 0 || (this.userTbFiles && this.userTbFiles.length > 0)) {
+    if (
+      !skipAutoLoad &&
+      (this.builtinTb3.length > 0 || (this.userTbFiles && this.userTbFiles.length > 0))
+    ) {
       worker.postMessage(this.buildLoadTbMessage(0));
     }
 

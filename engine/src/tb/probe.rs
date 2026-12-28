@@ -9,13 +9,17 @@ use std::path::Path;
 use crate::board::Position;
 use crate::movegen::MoveList;
 use crate::moves::Move;
+use crate::search::{MATE_SCORE, MATE_THRESHOLD};
 use crate::tb::codec::{decompress_lz4_block, unpack_wdl_byte};
 use crate::tb::format::{
     compute_header_fnv64, fnv1a_64, TableFileHeader, TableKind, BLOCK_RAW_SIZE,
     FNV1A_OFFSET_BASIS, HEADER_LEN,
 };
 use crate::tb::index::{table_layout, MaterialKey};
-use crate::tb::{DtzProbe, TbError, Wdl, TB_CURSED_SCORE, TB_THRESHOLD, TB_WIN_SCORE};
+use crate::tb::{
+    DtmProbe, DtzProbe, TbError, Wdl, DTM_DRAW_U8, DTM_OVERFLOW_U8, TB_CURSED_SCORE, TB_THRESHOLD,
+    TB_WIN_SCORE,
+};
 use crate::types::Piece;
 
 /// Maximum decompressed block cache size (~32 MiB = 2,048 * 16 KiB blocks).
@@ -142,7 +146,7 @@ impl LoadedTable {
         }
         let expected_raw = match expected_kind {
             TableKind::Wdl => layout.num_states.div_ceil(3),
-            TableKind::Dtz => layout.num_states,
+            TableKind::Dtz | TableKind::Dtm => layout.num_states,
         };
         if header.raw_bytes != expected_raw {
             return Err(TbError::InvalidHeader("raw_bytes mismatch with table layout"));
@@ -238,7 +242,7 @@ impl LoadedTable {
     }
 
     #[inline]
-    fn lookup_overflow_dtz(&self, state_idx: u64) -> Option<u16> {
+    fn lookup_overflow_u16(&self, state_idx: u64) -> Option<u16> {
         self.overflow
             .binary_search_by_key(&state_idx, |&(idx, _)| idx)
             .ok()
@@ -249,7 +253,7 @@ impl LoadedTable {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct CacheTag {
     slot_id: u16,
-    is_dtz: bool,
+    kind: TableKind,
     block_idx: u32,
 }
 
@@ -296,16 +300,16 @@ impl BlockCache {
         let block_size = table.header.block_raw_size as u64;
         let block_idx = (byte_offset / block_size) as u32;
         let in_block = (byte_offset % block_size) as usize;
-        let is_dtz = table.header.kind == TableKind::Dtz;
+        let kind = table.header.kind;
         let tag = CacheTag {
             slot_id: table.slot_id,
-            is_dtz,
+            kind,
             block_idx,
         };
         let set_idx = ((block_idx as usize)
             .wrapping_mul(31)
             .wrapping_add(table.slot_id as usize)
-            .wrapping_add(usize::from(is_dtz) * 17))
+            .wrapping_add((kind as usize) * 17))
             % CACHE_SETS;
 
         // Fast path: check cache hit.
@@ -345,30 +349,44 @@ struct TablePair {
     layout: std::sync::Arc<crate::tb::index::TableLayout>,
     wdl: Option<LoadedTable>,
     dtz: Option<LoadedTable>,
+    dtm: Option<LoadedTable>,
 }
 
-/// Collection of loaded `.vtbw` (WDL) and `.vtbd` (DTZ50) tables with a shared 32 MiB block cache.
+/// Collection of loaded `.vtbw` (WDL), `.vtbd` (DTZ50), and optional `.vtbm` (DTM) tables with a shared 32 MiB block cache.
 pub struct TablebaseSet {
     tables: HashMap<MaterialKey, TablePair>,
     max_wdl_men: u32,
     max_dtz_men: u32,
+    max_dtm_men: u32,
     cache: BlockCache,
 }
 
-/// Outcome of Stockfish-style Stage 1 root DTZ50/WDL move filtering.
+/// Outcome of Stockfish-style Stage 1 root DTZ50/WDL/DTM move filtering.
 #[derive(Clone, Debug)]
 pub struct RootTbFilter {
     pub filtered_moves: MoveList,
     pub best_wdl: Wdl,
     pub best_dtz: Option<u16>,
+    pub best_dtm: Option<u16>,
     pub probes: u64,
 }
 
 impl RootTbFilter {
-    /// Maps the proven root TB WDL/DTZ outcome into the search score space,
-    /// clamped strictly inside `(TB_THRESHOLD, MATE_THRESHOLD)` for wins/losses.
+    /// Maps the proven root TB outcome into the search score space.
+    /// Emits exact mate scores (`MATE_SCORE - dtm` / `-MATE_SCORE + dtm`) when a 50-move-safe
+    /// DTM is available; otherwise stays strictly inside `(TB_THRESHOLD, MATE_THRESHOLD)`.
     pub fn root_score(&self) -> i32 {
         const MAX_DTZ_PENALTY: i32 = TB_WIN_SCORE - TB_THRESHOLD - 1;
+        const MAX_MATE_PLIES: u16 = (MATE_SCORE - MATE_THRESHOLD) as u16;
+        if let Some(dtm) = self.best_dtm {
+            if dtm <= MAX_MATE_PLIES {
+                match self.best_wdl {
+                    Wdl::Win => return MATE_SCORE - i32::from(dtm),
+                    Wdl::Loss => return -MATE_SCORE + i32::from(dtm),
+                    _ => {}
+                }
+            }
+        }
         let pen = i32::from(self.best_dtz.unwrap_or(0)).min(MAX_DTZ_PENALTY);
         match self.best_wdl {
             Wdl::Win => TB_WIN_SCORE - pen,
@@ -386,6 +404,7 @@ impl TablebaseSet {
             tables: HashMap::new(),
             max_wdl_men: 0,
             max_dtz_men: 0,
+            max_dtm_men: 0,
             cache: BlockCache::new(),
         }
     }
@@ -424,6 +443,7 @@ impl TablebaseSet {
             layout: table_layout(key),
             wdl: None,
             dtz: None,
+            dtm: None,
         });
         match loaded.header.kind {
             TableKind::Wdl => {
@@ -433,6 +453,10 @@ impl TablebaseSet {
             TableKind::Dtz => {
                 self.max_dtz_men = self.max_dtz_men.max(men);
                 entry.dtz = Some(loaded);
+            }
+            TableKind::Dtm => {
+                self.max_dtm_men = self.max_dtm_men.max(men);
+                entry.dtm = Some(loaded);
             }
         }
     }
@@ -468,6 +492,7 @@ impl TablebaseSet {
                 let kind = match ext {
                     "vtbw" => TableKind::Wdl,
                     "vtbd" => TableKind::Dtz,
+                    "vtbm" => TableKind::Dtm,
                     _ => continue,
                 };
                 let stem = match fpath.file_stem().and_then(|s| s.to_str()) {
@@ -478,8 +503,9 @@ impl TablebaseSet {
                     continue;
                 };
 
-                // Preload 3-men and 4-men WDL tables into RAM (~15-20 MB total) for zero-syscall probing.
-                let preload = kind == TableKind::Wdl && key.men() <= 4;
+                // Preload 3–4 men WDL tables and 3-men DTM tables into RAM for zero-syscall probing.
+                let preload = (kind == TableKind::Wdl && key.men() <= 4)
+                    || (kind == TableKind::Dtm && key.men() <= 3);
                 let source = if preload {
                     let bytes = fs::read(&fpath).map_err(|e| TbError::Io(e.to_string()))?;
                     TbSource::Memory(bytes.into_boxed_slice())
@@ -521,6 +547,11 @@ impl TablebaseSet {
     }
 
     #[inline]
+    pub fn max_dtm_men(&self) -> u32 {
+        self.max_dtm_men
+    }
+
+    #[inline]
     pub fn wdl_table_count(&self) -> usize {
         self.tables.values().filter(|p| p.wdl.is_some()).count()
     }
@@ -530,12 +561,21 @@ impl TablebaseSet {
         self.tables.values().filter(|p| p.dtz.is_some()).count()
     }
 
+    #[inline]
+    pub fn dtm_table_count(&self) -> usize {
+        self.tables.values().filter(|p| p.dtm.is_some()).count()
+    }
+
     pub fn has_wdl(&self, key: MaterialKey) -> bool {
         self.tables.get(&key).is_some_and(|p| p.wdl.is_some())
     }
 
     pub fn has_dtz(&self, key: MaterialKey) -> bool {
         self.tables.get(&key).is_some_and(|p| p.dtz.is_some())
+    }
+
+    pub fn has_dtm(&self, key: MaterialKey) -> bool {
+        self.tables.get(&key).is_some_and(|p| p.dtm.is_some())
     }
 
     /// Probes raw WDL for an encoded `(MaterialKey, state_idx)` pair.
@@ -552,9 +592,54 @@ impl TablebaseSet {
         let table = self.tables.get(&key)?.dtz.as_ref()?;
         let raw = self.cache.read_byte(table, state_idx).ok()?;
         if raw == 255 {
-            table.lookup_overflow_dtz(state_idx)
+            table.lookup_overflow_u16(state_idx)
         } else {
             Some(raw as u16)
+        }
+    }
+
+    /// Probes raw pure Distance-to-Mate for an encoded `(MaterialKey, state_idx)` pair.
+    pub fn probe_dtm_raw(&self, key: MaterialKey, state_idx: u64) -> Option<DtmProbe> {
+        let table = self.tables.get(&key)?.dtm.as_ref()?;
+        let raw = self.cache.read_byte(table, state_idx).ok()?;
+        match raw {
+            DTM_DRAW_U8 => Some(DtmProbe {
+                wdl: Wdl::Draw,
+                dtm: 0,
+            }),
+            DTM_OVERFLOW_U8 => table
+                .lookup_overflow_u16(state_idx)
+                .map(DtmProbe::from_decisive_dtm),
+            v => Some(DtmProbe::from_decisive_dtm((v - 1) as u16)),
+        }
+    }
+
+    /// Probes pure Distance-to-Mate for a position (from `pos.side_to_move()`'s perspective).
+    pub fn probe_dtm(&self, pos: &Position) -> Option<DtmProbe> {
+        let total = pos.occupancy().count();
+        if total == 2 {
+            return Some(DtmProbe {
+                wdl: Wdl::Draw,
+                dtm: 0,
+            });
+        }
+        if total > self.max_dtm_men {
+            return None;
+        }
+        let (key, color_flip) = MaterialKey::from_position(pos)?;
+        let pair = self.tables.get(&key)?;
+        let table = pair.dtm.as_ref()?;
+        let state_idx = pair.layout.encode_canonical_pos(pos, color_flip)?;
+        let raw = self.cache.read_byte(table, state_idx).ok()?;
+        match raw {
+            DTM_DRAW_U8 => Some(DtmProbe {
+                wdl: Wdl::Draw,
+                dtm: 0,
+            }),
+            DTM_OVERFLOW_U8 => table
+                .lookup_overflow_u16(state_idx)
+                .map(DtmProbe::from_decisive_dtm),
+            v => Some(DtmProbe::from_decisive_dtm((v - 1) as u16)),
         }
     }
 
@@ -599,7 +684,7 @@ impl TablebaseSet {
             let dtz_table = pair.dtz.as_ref()?;
             let raw = self.cache.read_byte(dtz_table, state_idx).ok()?;
             if raw == 255 {
-                dtz_table.lookup_overflow_dtz(state_idx)?
+                dtz_table.lookup_overflow_u16(state_idx)?
             } else {
                 raw as u16
             }
@@ -630,12 +715,14 @@ impl TablebaseSet {
         let root_hmc = root_pos.halfmove_clock() as u32;
         let mut probes = 0u64;
         let mut have_all_dtz = true;
+        let mut have_all_dtm = self.max_dtm_men >= root_pieces;
 
         #[derive(Copy, Clone)]
         struct Candidate {
             mv: Move,
             tier: Wdl,
             root_dtz: u16,
+            root_dtm: Option<u16>,
             zeroing: bool,
         }
 
@@ -654,6 +741,7 @@ impl TablebaseSet {
                     mv,
                     tier: Wdl::Win,
                     root_dtz: 1,
+                    root_dtm: Some(1),
                     zeroing: true,
                 }
             } else if root_pos.is_insufficient_material()
@@ -663,6 +751,7 @@ impl TablebaseSet {
                     mv,
                     tier: Wdl::Draw,
                     root_dtz: 0,
+                    root_dtm: Some(0),
                     zeroing,
                 }
             } else if root_pos.repetition_count() >= 2 {
@@ -671,6 +760,7 @@ impl TablebaseSet {
                     mv,
                     tier: Wdl::Draw,
                     root_dtz: 0,
+                    root_dtm: Some(0),
                     zeroing,
                 }
             } else {
@@ -688,6 +778,24 @@ impl TablebaseSet {
                 if child_dtz_opt.is_none() {
                     have_all_dtz = false;
                 }
+                let root_dtm = if have_all_dtm {
+                    match self.probe_dtm(root_pos) {
+                        Some(p) => {
+                            probes += 1;
+                            Some(if p.wdl == Wdl::Draw {
+                                0
+                            } else {
+                                p.dtm.saturating_add(1)
+                            })
+                        }
+                        None => {
+                            have_all_dtm = false;
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 let child_dtz = child_dtz_opt.unwrap_or(0);
                 let raw_wdl = child_wdl.negate().apply_50_move_rule(rule50);
 
@@ -725,6 +833,7 @@ impl TablebaseSet {
                     mv,
                     tier,
                     root_dtz,
+                    root_dtm,
                     zeroing,
                 }
             };
@@ -735,6 +844,101 @@ impl TablebaseSet {
 
         let best_wdl = cands.iter().map(|c| c.tier).max()?;
         let mut filtered = MoveList::new();
+
+        // 50-move-safe DTM root filtering when .vtbm tables cover the root position.
+        if have_all_dtm {
+            match best_wdl {
+                Wdl::Win => {
+                    let mut min_dtm: Option<u16> = None;
+                    let mut valid = true;
+                    for c in &cands {
+                        if c.tier == Wdl::Win {
+                            match c.root_dtm {
+                                Some(d) if d >= 1 && (d & 1) == 1 => {
+                                    min_dtm = Some(min_dtm.map_or(d, |m| m.min(d)));
+                                }
+                                _ => {
+                                    valid = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(d) = min_dtm.filter(|_| valid) {
+                        if !rule50 || root_hmc + u32::from(d) <= 100 {
+                            for c in &cands {
+                                if c.tier == Wdl::Win && c.root_dtm == Some(d) {
+                                    filtered.push(c.mv);
+                                }
+                            }
+                            let best_dtz = if have_all_dtz {
+                                cands
+                                    .iter()
+                                    .filter(|c| c.tier == Wdl::Win && c.root_dtm == Some(d))
+                                    .map(|c| c.root_dtz)
+                                    .min()
+                            } else {
+                                None
+                            };
+                            if !filtered.is_empty() {
+                                return Some(RootTbFilter {
+                                    filtered_moves: filtered,
+                                    best_wdl,
+                                    best_dtz,
+                                    best_dtm: Some(d),
+                                    probes,
+                                });
+                            }
+                        }
+                    }
+                }
+                Wdl::Loss => {
+                    let mut max_dtm: Option<u16> = None;
+                    let mut valid = true;
+                    for c in &cands {
+                        if c.tier == Wdl::Loss {
+                            match c.root_dtm {
+                                Some(d) if d >= 2 && (d & 1) == 0 => {
+                                    max_dtm = Some(max_dtm.map_or(d, |m| m.max(d)));
+                                }
+                                _ => {
+                                    valid = false;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(d) = max_dtm.filter(|_| valid) {
+                        if !rule50 || root_hmc + u32::from(d) <= 100 {
+                            for c in &cands {
+                                if c.tier == Wdl::Loss && c.root_dtm == Some(d) {
+                                    filtered.push(c.mv);
+                                }
+                            }
+                            let best_dtz = if have_all_dtz {
+                                cands
+                                    .iter()
+                                    .filter(|c| c.tier == Wdl::Loss && c.root_dtm == Some(d))
+                                    .map(|c| c.root_dtz)
+                                    .max()
+                            } else {
+                                None
+                            };
+                            if !filtered.is_empty() {
+                                return Some(RootTbFilter {
+                                    filtered_moves: filtered,
+                                    best_wdl,
+                                    best_dtz,
+                                    best_dtm: Some(d),
+                                    probes,
+                                });
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
 
         if !have_all_dtz {
             // WDL-only fallback: keep moves achieving `best_wdl`; on Win prefer zeroing moves if any.
@@ -749,6 +953,7 @@ impl TablebaseSet {
                 filtered_moves: filtered,
                 best_wdl,
                 best_dtz: None,
+                best_dtm: None,
                 probes,
             });
         }
@@ -826,6 +1031,7 @@ impl TablebaseSet {
             filtered_moves: filtered,
             best_wdl,
             best_dtz,
+            best_dtm: None,
             probes,
         })
     }

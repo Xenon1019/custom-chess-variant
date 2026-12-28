@@ -13,6 +13,7 @@ const EMPTY_TB_STATUS: TbStatus = {
   maxMen: 0,
   wdlTables: 0,
   dtzTables: 0,
+  dtmTables: 0,
 };
 
 const PRELOAD_WDL_MAX_BYTES = 4_000_000;
@@ -20,6 +21,7 @@ const PRELOAD_WDL_MAX_BYTES = 4_000_000;
 let wasmInitPromise: Promise<void> | null = null;
 const searchers: Partial<Record<EngineSlot, WasmSearcher>> = {};
 let activeTb: WasmTablebases | null = null;
+let messageQueue: Promise<void> = Promise.resolve();
 
 async function ensureWasmInit(): Promise<void> {
   if (!wasmInitPromise) {
@@ -53,15 +55,24 @@ function post(msg: WorkerResponse): void {
   self.postMessage(msg);
 }
 
-function parseTbFileName(name: string): { stem: string; isDtz: boolean; men: number } | null {
+function parseTbFileName(
+  name: string,
+): { stem: string; kind: 0 | 1 | 2; tag: 'w' | 'd' | 'm'; men: number } | null {
   const lower = name.toLowerCase();
-  let isDtz = false;
+  let kind: 0 | 1 | 2;
+  let tag: 'w' | 'd' | 'm';
   let stem = '';
   if (lower.endsWith('.vtbw')) {
-    isDtz = false;
+    kind = 0;
+    tag = 'w';
     stem = name.slice(0, -5);
   } else if (lower.endsWith('.vtbd')) {
-    isDtz = true;
+    kind = 1;
+    tag = 'd';
+    stem = name.slice(0, -5);
+  } else if (lower.endsWith('.vtbm')) {
+    kind = 2;
+    tag = 'm';
     stem = name.slice(0, -5);
   } else {
     return null;
@@ -74,7 +85,7 @@ function parseTbFileName(name: string): { stem: string; isDtz: boolean; men: num
   if (men < 3 || men > 5) {
     return null;
   }
-  return { stem, isDtz, men };
+  return { stem, kind, tag, men };
 }
 
 function installTablebases(nextTb: WasmTablebases | null): TbStatus {
@@ -118,21 +129,23 @@ async function handleLoadTablebases(
     if (!meta) {
       continue;
     }
-    const key = `${meta.stem}:${meta.isDtz ? 'd' : 'w'}`;
+    const key = `${meta.stem}:${meta.tag}`;
     if (seenKeys.has(key)) {
       continue;
     }
 
-    const shouldPreload = !meta.isDtz && meta.men <= 4 && file.size <= PRELOAD_WDL_MAX_BYTES;
+    const shouldPreload =
+      ((meta.kind === 0 && meta.men <= 4) || (meta.kind === 2 && meta.men <= 3)) &&
+      file.size <= PRELOAD_WDL_MAX_BYTES;
     try {
       if (shouldPreload || !reader) {
         if (!shouldPreload && file.size > 64_000_000) {
           continue;
         }
-        const buf = await file.arrayBuffer();
-        builder.addMemoryTable(meta.isDtz, new Uint8Array(buf));
+        const buf = reader ? reader.readAsArrayBuffer(file) : await file.arrayBuffer();
+        builder.addMemoryTable(meta.kind, new Uint8Array(buf));
       } else {
-        builder.addStreamTable(meta.isDtz, file.size, (offset: number, len: number) => {
+        builder.addStreamTable(meta.kind, file.size, (offset: number, len: number) => {
           const slice = file.slice(offset, offset + len);
           const ab = reader.readAsArrayBuffer(slice);
           return new Uint8Array(ab);
@@ -149,11 +162,11 @@ async function handleLoadTablebases(
     if (!meta) {
       continue;
     }
-    const key = `${meta.stem}:${meta.isDtz ? 'd' : 'w'}`;
+    const key = `${meta.stem}:${meta.tag}`;
     if (seenKeys.has(key)) {
       continue;
     }
-    builder.addMemoryTable(meta.isDtz, mem.bytes);
+    builder.addMemoryTable(meta.kind, mem.bytes);
     seenKeys.add(key);
   }
 
@@ -166,9 +179,7 @@ async function handleLoadTablebases(
   return installTablebases(built);
 }
 
-self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
-  const req = event.data;
-
+async function handleMessage(req: WorkerRequest): Promise<void> {
   if (req.type === 'clearHash') {
     try {
       await ensureWasmInit();
@@ -232,4 +243,13 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     const message = err instanceof Error ? err.message : String(err);
     post({ type: 'error', requestId: req.requestId, message });
   }
+}
+
+self.onmessage = (event: MessageEvent<WorkerRequest>) => {
+  const req = event.data;
+  messageQueue = messageQueue
+    .then(() => handleMessage(req))
+    .catch(() => {
+      // Individual message handlers report errors back to the main thread.
+    });
 };

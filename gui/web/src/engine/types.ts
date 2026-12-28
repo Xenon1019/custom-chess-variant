@@ -101,11 +101,13 @@ export interface TbStatus {
   maxMen: number;
   wdlTables: number;
   dtzTables: number;
+  dtmTables: number;
 }
 
 export interface TbProbeResult {
   wdl: TbWdlCode;
   dtz: number | null;
+  dtm: number | null;
   optimalMovesUci: string[];
   optimalMovesSan: string[];
 }

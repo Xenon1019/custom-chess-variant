@@ -938,7 +938,10 @@ impl Searcher {
 
             if !limits.infinite
                 && limits.max_depth.is_none()
-                && best_lines.iter().all(|l| l.score.abs() >= MATE_THRESHOLD)
+                && root_entries
+                    .iter()
+                    .take(effective_multi_pv)
+                    .all(|e| e.score.abs() >= MATE_THRESHOLD)
             {
                 break;
             }

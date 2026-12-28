@@ -2,6 +2,7 @@ use crate::tb::{MaterialKey, TbError};
 
 pub const MAGIC_WDL: [u8; 4] = *b"VTBW";
 pub const MAGIC_DTZ: [u8; 4] = *b"VTBD";
+pub const MAGIC_DTM: [u8; 4] = *b"VTBM";
 pub const TB_FORMAT_VERSION: u16 = 1;
 pub const HEADER_LEN: usize = 64;
 pub const BLOCK_RAW_SIZE: u32 = 16_384;
@@ -11,10 +12,12 @@ pub const FLAG_HAS_PAWNS: u16 = 1 << 1;
 pub const FLAG_LZ4_BLOCKS: u16 = 1 << 2;
 pub const FLAG_HAS_DTZ_OVERFLOW: u16 = 1 << 3;
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
 pub enum TableKind {
-    Wdl,
-    Dtz,
+    Wdl = 0,
+    Dtz = 1,
+    Dtm = 2,
 }
 
 impl TableKind {
@@ -23,6 +26,7 @@ impl TableKind {
         match self {
             TableKind::Wdl => MAGIC_WDL,
             TableKind::Dtz => MAGIC_DTZ,
+            TableKind::Dtm => MAGIC_DTM,
         }
     }
 
@@ -31,6 +35,7 @@ impl TableKind {
         match self {
             TableKind::Wdl => "vtbw",
             TableKind::Dtz => "vtbd",
+            TableKind::Dtm => "vtbm",
         }
     }
 }
@@ -89,6 +94,7 @@ impl TableFileHeader {
         let kind = match &buf[0..4] {
             b"VTBW" => TableKind::Wdl,
             b"VTBD" => TableKind::Dtz,
+            b"VTBM" => TableKind::Dtm,
             _ => return Err(TbError::InvalidHeader("unrecognized magic bytes")),
         };
         let version = u16::from_le_bytes([buf[4], buf[5]]);

@@ -17,7 +17,7 @@ See [AGENTS.md](AGENTS.md) for canonical variant rules and engineering invariant
 | Path | Purpose |
 |---|---|
 | `engine/` | Zero-dependency Rust crate (`vanguard`): library, UCI binary, NNUE weights (`assets/vanguard.nnue`), runtime tablebase prober (`src/tb/`), examples, tests, Python verification tools (`tools/`), and engine docs (`ARCHITECTURE.md`, `BENCHMARKS.md`, `TODO.md`) |
-| `tbgen/` | Standalone zero-dependency Rust crate (`tbgen`): multi-threaded retrograde generator, LZ4 packer, and forward Bellman verifier for 3–5 men Vanguard `.vtbw`/`.vtbd` tablebases (depends only on `../engine`) |
+| `tbgen/` | Standalone zero-dependency Rust crate (`tbgen`): multi-threaded retrograde generator, LZ4 packer, and forward Bellman verifier for 3–5 men Vanguard `.vtbw`/`.vtbd` and `.vtbm` (DTM) tablebases (depends only on `../engine`) |
 | `gui/` | Cross-platform Web/PWA GUI: Rust WASM bridge (`gui/wasm/`), React + Vite + Tailwind PWA (`gui/web/`), build/verification scripts (`gui/scripts/`), and GUI docs (`SPEC.md`, `UI_DESIGN.md`, `ARCHITECTURE.md`, `TODO.md`, `README.md`) |
 | `AGENTS.md` | Canonical variant rules and repository engineering invariants |
 | `HANDOFF.md` | Current project status and module index |
@@ -114,7 +114,8 @@ cargo run --manifest-path engine/Cargo.toml --release --example bench
 # Endgame tablebase generator tests, clippy & local 3-4m / 5m generation (outputs to gitignored tb/)
 cargo clippy --manifest-path tbgen/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path tbgen/Cargo.toml --release
-cargo run --manifest-path tbgen/Cargo.toml --release -- generate --out tb --max-men 4 --verify full  # 35 tables, ~70 MB, ~1.5 min
+cargo run --manifest-path tbgen/Cargo.toml --release -- generate --out tb --max-men 4 --verify full  # 35 WDL/DTZ tables, ~70 MB, ~1.5 min
+cargo run --manifest-path tbgen/Cargo.toml --release -- generate --out tb --max-men 4 --dtm          # 35 DTM (.vtbm) tables, ~70 MB, ~1.5 min
 cargo run --manifest-path tbgen/Cargo.toml --release -- generate --out tb --max-men 5                # 145 tables, ~16.0 GB (~4.5 GB WDL + ~11.5 GB DTZ), ~3.5 hrs on 6C/12T (<1 GiB RAM)
 cargo run --manifest-path tbgen/Cargo.toml --release -- stats --dir tb
 cargo run --manifest-path tbgen/Cargo.toml --release -- probe --dir tb --fen "7k/8/5K2/4NN2/8/8/8/8 w - - 0 1"

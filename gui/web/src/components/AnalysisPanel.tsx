@@ -48,7 +48,14 @@ function formatTbBadge(probe: TbProbeResult): string {
           : probe.wdl === 'blessed_loss'
             ? 'TB Blessed'
             : 'TB Loss';
-  if (probe.wdl === 'draw' || probe.dtz === null) {
+  if ((probe.wdl === 'win' || probe.wdl === 'loss') && probe.dtm != null) {
+    const mate = Math.ceil(probe.dtm / 2);
+    if (probe.dtz != null) {
+      return `${label} · M${mate} · DTZ ${probe.dtz}`;
+    }
+    return `${label} · M${mate}`;
+  }
+  if (probe.wdl === 'draw' || probe.dtz == null) {
     return label;
   }
   return `${label} · DTZ ${probe.dtz}`;
@@ -103,7 +110,7 @@ export function AnalysisPanel({
       aria-label="Engine analysis"
       data-analysis-panel="true"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <span
             className="font-mono-tabular inline-block min-w-[7ch] shrink-0 text-base font-bold"
@@ -120,7 +127,7 @@ export function AnalysisPanel({
           {tbProbe && isOngoing && (
             <span
               data-tb-badge="true"
-              className="font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-semibold"
+              className="font-mono-tabular shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-semibold"
               style={{ backgroundColor: 'var(--bg-elevated)', color: 'var(--accent)' }}
             >
               {formatTbBadge(tbProbe)}

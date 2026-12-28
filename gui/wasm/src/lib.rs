@@ -219,6 +219,15 @@ impl Default for WasmTablebasesBuilder {
     }
 }
 
+fn parse_table_kind(kind: u8) -> Result<TableKind, JsValue> {
+    match kind {
+        0 => Ok(TableKind::Wdl),
+        1 => Ok(TableKind::Dtz),
+        2 => Ok(TableKind::Dtm),
+        _ => Err(err_js(format!("invalid tablebase kind: {kind}"))),
+    }
+}
+
 #[wasm_bindgen]
 impl WasmTablebasesBuilder {
     #[wasm_bindgen(constructor)]
@@ -229,23 +238,21 @@ impl WasmTablebasesBuilder {
     }
 
     #[wasm_bindgen(js_name = addMemoryTable)]
-    pub fn add_memory_table(&mut self, is_dtz: bool, bytes: &[u8]) {
-        let kind = if is_dtz {
-            TableKind::Dtz
-        } else {
-            TableKind::Wdl
-        };
+    pub fn add_memory_table(&mut self, kind: u8, bytes: &[u8]) -> Result<(), JsValue> {
+        let table_kind = parse_table_kind(kind)?;
         self.sources
-            .push((kind, TbSource::Memory(bytes.to_vec().into_boxed_slice())));
+            .push((table_kind, TbSource::Memory(bytes.to_vec().into_boxed_slice())));
+        Ok(())
     }
 
     #[wasm_bindgen(js_name = addStreamTable)]
-    pub fn add_stream_table(&mut self, is_dtz: bool, len: f64, read_at: js_sys::Function) {
-        let kind = if is_dtz {
-            TableKind::Dtz
-        } else {
-            TableKind::Wdl
-        };
+    pub fn add_stream_table(
+        &mut self,
+        kind: u8,
+        len: f64,
+        read_at: js_sys::Function,
+    ) -> Result<(), JsValue> {
+        let table_kind = parse_table_kind(kind)?;
         let len_u64 = if len.is_finite() && len >= 0.0 {
             len as u64
         } else {
@@ -256,7 +263,8 @@ impl WasmTablebasesBuilder {
             read_fn: read_at,
         };
         self.sources
-            .push((kind, TbSource::Custom(Box::new(reader))));
+            .push((table_kind, TbSource::Custom(Box::new(reader))));
+        Ok(())
     }
 
     pub fn build(self) -> Result<WasmTablebases, JsValue> {
